@@ -1,0 +1,181 @@
+# One-time artifact-bound signing. Normal protected-main pull-request merge only.
+# No publication and no signing credentials outside original android-production environment.
+name: Sign exact tested PS5 Android APK (no publish)
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/sign-exact-qa-v108.yml"]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: ps5-android-exact-qa-signing
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'loudply0-eng/PS5-Game-Hub-Android' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.ref_protected && github.run_attempt == 1 && github.event.before == '7175e6f3dd4bdf43ba47e93205834eb6a9c387e3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: android-production
+    env:
+      BUILDER_BASE: 7175e6f3dd4bdf43ba47e93205834eb6a9c387e3
+      ORIGINAL_RELEASE_WORKFLOW_SHA: 04cac470c90bebf1c6eeecf4a04b5c76d2430e75a93c57df86ebbf01d44ee2ed
+      EXPECTED_CERT: 6a7f318716ecd858f3f449466c237a261f98122154b2214ce90b0ca0f1ddb791
+      QA_RUN: 51253850655
+      QA_JOB: 158319432829
+      QA_HEAD: 05db13d55e79b239b64d1663c525864fc7ed6580
+      QA_ARTIFACT: 17630485026
+      QA_ZIP_SHA: f8a9fa7b345462091e4199cdea6c1bdf78d0b9ce3decc175baa4819315d4e7bc
+      QA_ZIP_SIZE: 15047033
+      QA_APK_SHA: 984c4bec8ff20a0cac7ffc7335f05be615e7f0855d7d8d435b1bf36597f69884
+      QA_APK_SIZE: 18850331
+      QA_APK_NAME: PS5-GameHub-1.0.8-100028-QA-unsigned.apk
+      JAVA_VERSION: '21'
+    steps:
+      - name: Checkout reviewed main and verify unchanged original signing policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+      - name: Verify exact source and metadata pins before accessing secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch --no-tags origin main
+          test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+          # Require exact original base, exact one-file merge delta, and actual merged PR.
+          test "$(git rev-parse HEAD^1)" = "$BUILDER_BASE"
+          test "$(git diff --name-status "$BUILDER_BASE" HEAD)" = "$(printf 'A\t.github/workflows/sign-exact-qa-v108.yml')"
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" > "$RUNNER_TEMP/protected-main.json"
+          jq -e --arg h "$GITHUB_SHA" '.protected==true and .commit.sha==$h and (.protection.required_status_checks.contexts | index("Build Android debug APK"))!=null and (.protection.required_status_checks.contexts | index("Analyze Kotlin/Java"))!=null' "$RUNNER_TEMP/protected-main.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" > "$RUNNER_TEMP/signing-prs.json"
+          jq -e --arg h "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" 'map(select(.merge_commit_sha==$h and .merged_at!=null and .state=="closed" and .base.ref=="main" and .base.repo.full_name==$repo and .head.ref=="qa/sign-exact-v108-20261223" and .head.repo.full_name==$repo)) | length==1' "$RUNNER_TEMP/signing-prs.json" >/dev/null
+          printf '%s  %s\n' "$ORIGINAL_RELEASE_WORKFLOW_SHA" .github/workflows/android-release.yml | sha256sum -c
+          for v in QA_RUN QA_JOB QA_ARTIFACT QA_ZIP_SIZE QA_APK_SIZE; do [[ "${!v}" =~ ^[1-9][0-9]*$ ]]; done
+          [[ "$QA_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          for v in QA_ZIP_SHA QA_APK_SHA EXPECTED_CERT; do [[ "${!v}" =~ ^[0-9a-f]{64}$ ]]; done
+          E="$RUNNER_TEMP/sign-evidence"; mkdir -m 700 "$E"
+          cp "$RUNNER_TEMP/protected-main.json" "$E/protected-main.json"
+          cp "$RUNNER_TEMP/signing-prs.json" "$E/signing-prs.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$E/current-release.json"
+          jq -e '.tag_name=="v1.0.4" and .draft==false and .prerelease==false and ([.assets[] | select(.name|endswith(".apk"))] | length)==1 and any(.assets[]; .digest=="sha256:f69ecab57ba07320ba99d845f1d8d3ee78fef1c5967871b2e898b07688e7f74a")' "$E/current-release.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" > "$E/qa-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$QA_JOB" > "$E/qa-job.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT" > "$E/qa-artifact.json"
+          jq -e --arg h "$QA_HEAD" --arg r "$GITHUB_REPOSITORY" '.head_sha==$h and .head_branch=="qa/app-unsigned-42961386-v108-20261223" and .path==".github/workflows/qa-app-unsigned-42961386-v108.yml" and .status=="completed" and .conclusion=="success" and .repository.full_name==$r' "$E/qa-run.json" >/dev/null
+          jq -e --argjson n "$QA_RUN" '.run_id==$n and .status=="completed" and .conclusion=="success"' "$E/qa-job.json" >/dev/null
+          jq -e --argjson n "$QA_RUN" --arg h "$QA_HEAD" --arg d "sha256:$QA_ZIP_SHA" --argjson size "$QA_ZIP_SIZE" '.expired==false and .name=="ps5-app-qa-unsigned-1.0.8-100028" and .workflow_run.id==$n and .workflow_run.head_sha==$h and .size_in_bytes==$size and .digest==$d' "$E/qa-artifact.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT/zip" > "$RUNNER_TEMP/qa.zip"
+          test "$(stat -c%s "$RUNNER_TEMP/qa.zip")" = "$QA_ZIP_SIZE"
+          printf '%s  %s\n' "$QA_ZIP_SHA" "$RUNNER_TEMP/qa.zip" | sha256sum -c
+          python3 - "$RUNNER_TEMP/qa.zip" "$RUNNER_TEMP" <<'PY'
+          import os,sys,pathlib,zipfile,hashlib,xml.etree.ElementTree as ET,stat
+          archive,root=sys.argv[1:]
+          with zipfile.ZipFile(archive) as z:
+              names=z.namelist()
+              assert len(names)==len(set(names))
+              assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in names)
+              assert all(not stat.S_ISLNK(i.external_attr >> 16) for i in z.infolist())
+              assert z.testzip() is None
+              assert z.read('workflow-head.txt').decode().strip()==os.environ['QA_HEAD']
+              assert z.read('source-pins.txt').decode().splitlines()==[
+                  'Builder=7175e6f3dd4bdf43ba47e93205834eb6a9c387e3',
+                  'Engine=42961386e6e7bf229f559d240ae68b6ae891423e',
+                  'SDL3=fa2c02bb6e21974a89ea9824bc53c9932abe5f9c']
+              tests=[ET.fromstring(z.read(n)) for n in names if n.startswith('unit-test-reports/TEST-') and n.endswith('.xml')]
+              assert len(tests)==37
+              totals={k:sum(int(t.attrib.get(k,'0')) for t in tests) for k in ('tests','failures','errors','skipped')}
+              assert totals==dict(tests=261,failures=0,errors=0,skipped=0),totals
+              apks=[n for n in names if n.endswith('.apk')]
+              assert apks==[os.environ['QA_APK_NAME']]
+              d=z.read(apks[0]); assert len(d)==int(os.environ['QA_APK_SIZE']) and hashlib.sha256(d).hexdigest()==os.environ['QA_APK_SHA']
+              pathlib.Path(root,'verified-unsigned.apk').write_bytes(d)
+          PY
+      - name: Set up Java
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify exact unsigned app contents and package before signing
+        run: |
+          set -Eeuo pipefail
+          B="$ANDROID_HOME/build-tools/36.0.0"
+          if ! test -x "$B/apksigner"; then yes | sdkmanager --licenses >/dev/null || test "${PIPESTATUS[1]}" = 0; sdkmanager 'build-tools;36.0.0'; fi
+          A="$RUNNER_TEMP/verified-unsigned.apk"; E="$RUNNER_TEMP/sign-evidence"
+          printf '%s  %s\n' "$QA_APK_SHA" "$A" | sha256sum -c
+          "$B/aapt" dump badging "$A" | tee "$E/unsigned-badging.txt" | grep -F "package: name='com.ps5gamehub.android' versionCode='100028' versionName='1.0.8'"
+          grep -Fx "sdkVersion:'31'" "$E/unsigned-badging.txt"
+          grep -Fx "targetSdkVersion:'35'" "$E/unsigned-badging.txt"
+          if "$B/apksigner" verify "$A" > "$E/unsigned-apksigner.txt" 2>&1; then echo "Input already signed"; exit 1; fi
+          python3 - "$A" <<'PY'
+          import sys,zipfile,hashlib,struct
+          a=sys.argv[1]
+          with zipfile.ZipFile(a) as z:
+              assert z.testzip() is None
+              assert len(z.namelist())==len(set(z.namelist()))
+              assert not any(n.startswith('META-INF/') and n.endswith(('.RSA','.SF','.DSA','.EC','MANIFEST.MF')) for n in z.namelist())
+              with open(a,'rb') as f:
+                  f.seek(z.start_dir-16); assert f.read(16)!=b'APK Sig Block 42'
+              names={n for n in z.namelist() if n.startswith('lib/') and n.endswith('.so')}
+              assert names=={'lib/arm64-v8a/'+n for n in ('libmain.so','libSDL3.so','libhook_impl.so','libmain_hook.so','libfile_redirect_hook.so','libgsl_alloc_hook.so')}
+              for n in names:
+                  d=z.read(n); assert d[:5]==b'\x7fELF\x02' and struct.unpack_from('<H',d,18)[0]==183
+              assert hashlib.sha256(z.read('assets/gpu_drivers/mainline-turnip-v32.zip')).hexdigest()=='a40b086926916e3960c832fce3014c26ec946b956c46681a726d927e2700ad10'
+          PY
+          "$B/zipalign" -c -P 16 4 "$A"
+      - name: Sign only with existing original production keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          for n in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_SIGNING_CERT_SHA256; do test -n "${!n:-}"; done
+          EXPECTED="${ANDROID_SIGNING_CERT_SHA256//:/}"; EXPECTED="${EXPECTED,,}"
+          test "$EXPECTED" = "$EXPECTED_CERT"
+          A="$RUNNER_TEMP/verified-unsigned.apk"; E="$RUNNER_TEMP/sign-evidence"
+          printf '%s  %s\n' "$QA_APK_SHA" "$A" | sha256sum -c
+          K=$(mktemp "$RUNNER_TEMP/original-signing.XXXXXX")
+          trap 'rm -f "$K"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$K"
+          test -s "$K"
+          B="$ANDROID_HOME/build-tools/36.0.0"
+          "$B/apksigner" sign --ks "$K" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false --out "$E/PS5-Game-Hub-1.0.8.apk" "$A"
+      - name: Verify original signer and exact payload, no release publication
+        run: |
+          set -Eeuo pipefail
+          E="$RUNNER_TEMP/sign-evidence"; A="$RUNNER_TEMP/verified-unsigned.apk"; S="$E/PS5-Game-Hub-1.0.8.apk"; B="$ANDROID_HOME/build-tools/36.0.0"
+          "$B/apksigner" verify --verbose --print-certs "$S" > "$E/release-certificate.txt"
+          grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' "$E/release-certificate.txt"
+          ACTUAL=$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-fA-F:]+)$/\1/p' "$E/release-certificate.txt" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          test "$ACTUAL" = "$EXPECTED_CERT"
+          grep -Fx 'Number of signers: 1' "$E/release-certificate.txt"
+          "$B/aapt" dump badging "$S" | tee "$E/signed-badging.txt" | grep -F "package: name='com.ps5gamehub.android' versionCode='100028' versionName='1.0.8'"
+          "$B/zipalign" -c -P 16 4 "$S"
+          python3 - "$A" "$S" <<'PY'
+          import sys,zipfile,hashlib
+          def entries(p):
+              with zipfile.ZipFile(p) as z:
+                  assert len(z.namelist())==len(set(z.namelist())) and z.testzip() is None
+                  return {n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()}
+          a,b=map(entries,sys.argv[1:]); assert a==b
+          print(f'All {len(a)} payload ZIP entries exactly unchanged by v2 signing')
+          PY
+          (cd "$E"; sha256sum PS5-Game-Hub-1.0.8.apk > PS5-Game-Hub-1.0.8.apk.sha256)
+          printf '%s\n' 'NO_RELEASE_PUBLICATION' > "$E/status.txt"
+      - name: Retain signed exact candidate evidence only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ps5-android-exact-signed-1.0.8-100028
+          path: ${{ runner.temp }}/sign-evidence/
+          if-no-files-found: error
+          retention-days: 14
