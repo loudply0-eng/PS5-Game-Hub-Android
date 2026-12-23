@@ -1,0 +1,166 @@
+# One-time publication of the exact independently verified signed QA artifact.
+# Uses repository GITHUB_TOKEN only: its tag/release events do not trigger recursive workflows.
+name: Finalize exact verified existing PS5 Android 1.0.8 draft
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/finalize-existing-exact-v108.yml"]
+permissions:
+  contents: write
+  actions: read
+  pull-requests: read
+concurrency:
+  group: ps5-android-exact-v108-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'loudply0-eng/PS5-Game-Hub-Android' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.ref_protected && github.run_attempt == 1 && github.event.before == 'fc883a2480d11f48def26982939bb576f12cf0a8'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: android-production
+    env:
+      FINALIZE_BASE: fc883a2480d11f48def26982939bb576f12cf0a8
+      SIGN_BASE: 8b96d64b7d33e835f568b0790de679dbe2200b95
+      SIGN_RUN: '51256043345'
+      SIGN_JOB: '158326583049'
+      SIGN_ARTIFACT: '17630042368'
+      SIGN_ZIP_SHA: 5f8ac0d3391424cc31c8787b89222d2d8f0e2010ef2882b5f7d3e51881ac7702
+      SIGN_APK_SHA: 2b48e6264e43b70b59892cfc1d4393ccb38c231cc7c75a863d477d470a20f470
+      QA_ARTIFACT: '17630485026'
+      QA_ZIP_SHA: f8a9fa7b345462091e4199cdea6c1bdf78d0b9ce3decc175baa4819315d4e7bc
+      QA_APK_SHA: 984c4bec8ff20a0cac7ffc7335f05be615e7f0855d7d8d435b1bf36597f69884
+      EXPECTED_CERT: 6a7f318716ecd858f3f449466c237a261f98122154b2214ce90b0ca0f1ddb791
+    steps:
+      - name: Checkout reviewed protected main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - name: Verify protected main, authorized merge and original policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch --no-tags origin main
+          test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+          test "$(git rev-parse HEAD^1)" = "$FINALIZE_BASE"
+          test "$(git diff --name-status "$FINALIZE_BASE" HEAD)" = "$(printf 'A\t.github/workflows/finalize-existing-exact-v108.yml')"
+          printf '%s  %s\n' 04cac470c90bebf1c6eeecf4a04b5c76d2430e75a93c57df86ebbf01d44ee2ed .github/workflows/android-release.yml | sha256sum -c
+          printf '%s  %s\n' 77a42cb93b95ef255083c75d8c3031107a7bdafcb99978db8731a44c046f7449 .github/workflows/sign-exact-qa-v108.yml | sha256sum -c
+          printf '%s  %s\n' 795a40252892e6cf6c24bb71cc0330515cfa9980542eff1f94f865bfdaec1884 .github/workflows/publish-exact-v108.yml | sha256sum -c
+          E="$RUNNER_TEMP/publish-proof"; mkdir -m700 "$E"
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" > "$E/protected-main.json"
+          jq -e --arg h "$GITHUB_SHA" '.protected==true and .commit.sha==$h and (.protection.required_status_checks.contexts|index("Build Android debug APK"))!=null and (.protection.required_status_checks.contexts|index("Analyze Kotlin/Java"))!=null' "$E/protected-main.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" > "$E/publish-pr.json"
+          jq -e --arg h "$GITHUB_SHA" --arg r "$GITHUB_REPOSITORY" 'map(select(.merge_commit_sha==$h and .merged_at!=null and .state=="closed" and .base.ref=="main" and .base.repo.full_name==$r and .head.ref=="qa/finalize-existing-exact-v108-20261223" and .head.repo.full_name==$r)) | length==1' "$E/publish-pr.json" >/dev/null
+      - name: Recover exact signed and tested original artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          E="$RUNNER_TEMP/publish-proof"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SIGN_RUN" > "$E/sign-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$SIGN_JOB" > "$E/sign-job.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SIGN_ARTIFACT" > "$E/sign-artifact.json"
+          jq -e --arg h "$SIGN_BASE" '.head_sha==$h and .head_branch=="main" and .path==".github/workflows/sign-exact-qa-v108.yml" and .status=="completed" and .conclusion=="success"' "$E/sign-run.json" >/dev/null
+          jq -e --argjson run "$SIGN_RUN" '.run_id==$run and .status=="completed" and .conclusion=="success"' "$E/sign-job.json" >/dev/null
+          jq -e --argjson run "$SIGN_RUN" --arg h "$SIGN_BASE" --arg d "sha256:$SIGN_ZIP_SHA" '.expired==false and .size_in_bytes==15027198 and .digest==$d and .workflow_run.id==$run and .workflow_run.head_sha==$h and .name=="ps5-android-exact-signed-1.0.8-100028"' "$E/sign-artifact.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT" > "$E/qa-artifact.json"
+          jq -e --arg d "sha256:$QA_ZIP_SHA" '.expired==false and .size_in_bytes==15047033 and .digest==$d and .workflow_run.id==51253850655 and .workflow_run.head_sha=="05db13d55e79b239b64d1663c525864fc7ed6580"' "$E/qa-artifact.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SIGN_ARTIFACT/zip" > "$RUNNER_TEMP/signed.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT/zip" > "$RUNNER_TEMP/qa.zip"
+          test "$(stat -c%s "$RUNNER_TEMP/signed.zip")" = 15027198
+          test "$(stat -c%s "$RUNNER_TEMP/qa.zip")" = 15047033
+          printf '%s  %s\n' "$SIGN_ZIP_SHA" "$RUNNER_TEMP/signed.zip" "$QA_ZIP_SHA" "$RUNNER_TEMP/qa.zip" | sha256sum -c
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import sys,os,pathlib,zipfile,hashlib,xml.etree.ElementTree as ET
+          p=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(p/'signed.zip') as z:
+              assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+              assert z.read('status.txt').strip()==b'NO_RELEASE_PUBLICATION'
+              a=z.read('PS5-Game-Hub-1.0.8.apk')
+              assert len(a)==18855971 and hashlib.sha256(a).hexdigest()==os.environ['SIGN_APK_SHA']
+              (p/'publish-proof'/'PS5-Game-Hub-1.0.8.apk').write_bytes(a)
+          with zipfile.ZipFile(p/'qa.zip') as z:
+              assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+              a=z.read('PS5-GameHub-1.0.8-100028-QA-unsigned.apk')
+              assert len(a)==18850331 and hashlib.sha256(a).hexdigest()==os.environ['QA_APK_SHA']
+              (p/'tested-unsigned.apk').write_bytes(a)
+              ts=[ET.fromstring(z.read(n)) for n in z.namelist() if n.startswith('unit-test-reports/TEST-') and n.endswith('.xml')]
+              assert len(ts)==37 and {k:sum(int(t.attrib.get(k,'0')) for t in ts) for k in ('tests','failures','errors','skipped')}==dict(tests=261,failures=0,errors=0,skipped=0)
+          def payload(p):
+              with zipfile.ZipFile(p) as z:
+                  assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+                  return {n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()}
+          a,b=payload(p/'publish-proof'/'PS5-Game-Hub-1.0.8.apk'),payload(p/'tested-unsigned.apk')
+          assert len(a)==83 and a==b
+          print('83/83 exact tested payload entries preserved')
+          PY
+      - name: Verify exact signed APK and original cert again
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Confirm authentic original signed package
+        run: |
+          set -Eeuo pipefail
+          B="$ANDROID_HOME/build-tools/36.0.0"
+          if ! test -x "$B/apksigner"; then sdkmanager 'build-tools;36.0.0'; fi
+          E="$RUNNER_TEMP/publish-proof"; A="$E/PS5-Game-Hub-1.0.8.apk"
+          printf '%s  %s\n' "$SIGN_APK_SHA" "$A" | sha256sum -c
+          "$B/apksigner" verify --verbose --print-certs "$A" > "$E/cert.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$E/cert.txt"
+          grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' "$E/cert.txt"
+          grep -Fx 'Number of signers: 1' "$E/cert.txt"
+          "$B/aapt" dump badging "$A" > "$E/badging.txt"
+          grep -F "package: name='com.ps5gamehub.android' versionCode='100028' versionName='1.0.8'" "$E/badging.txt"
+          grep -Fx "sdkVersion:'31'" "$E/badging.txt"; grep -Fx "targetSdkVersion:'35'" "$E/badging.txt"
+          "$B/zipalign" -c -P 16 4 "$A"
+          (cd "$E"; sha256sum PS5-Game-Hub-1.0.8.apk > PS5-Game-Hub-1.0.8.apk.sha256)
+      - name: Verify exact existing draft, create valid tag, and finalize
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          E="$RUNNER_TEMP/publish-proof"; cd "$E"
+          R="$GITHUB_REPOSITORY"; TAG=v1.0.8; APK=PS5-Game-Hub-1.0.8.apk; ID=494073358
+          gh api "repos/$R/releases/latest" > current-before.json
+          jq -e '.tag_name=="v1.0.4" and .draft==false and .prerelease==false and any(.assets[]; .digest=="sha256:f69ecab57ba07320ba99d845f1d8d3ee78fef1c5967871b2e898b07688e7f74a")' current-before.json >/dev/null
+          gh api "repos/$R/releases/$ID" > draft-before.json
+          jq -e --arg h "$SIGN_BASE" --arg a "$APK" --arg d "sha256:$SIGN_APK_SHA" '.id==494073358 and .draft==true and .prerelease==false and .tag_name=="v1.0.8" and .target_commitish==$h and ([.assets[].name]|sort)==([$a,($a+".sha256")]|sort) and any(.assets[]; .id==926047399 and .name==$a and .digest==$d and .size==18855971) and any(.assets[]; .id==926047400 and .name==($a+".sha256") and .digest=="sha256:c2d3fb37894f2f03ff23e5b2c0dcfab3cf5b7bb82a933c47c4abe3a7864fc821" and .size==89)' draft-before.json >/dev/null
+          mkdir draft-download
+          gh api -H 'Accept: application/octet-stream' "repos/$R/releases/assets/926047399" > "draft-download/$APK"
+          gh api -H 'Accept: application/octet-stream' "repos/$R/releases/assets/926047400" > "draft-download/$APK.sha256"
+          cmp "$APK" "draft-download/$APK"
+          cmp "$APK.sha256" "draft-download/$APK.sha256"
+          (cd draft-download; sha256sum -c "$APK.sha256")
+          # Original attempt successfully verified the draft but GitHub required a pre-existing valid tag.
+          # Only create the missing lightweight tag via repository GITHUB_TOKEN, never an external PAT.
+          if gh api "repos/$R/git/ref/tags/$TAG" > tag-before.txt 2>&1; then echo "Tag already exists; stop"; exit 1; fi
+          grep -F 'HTTP 404' tag-before.txt
+          gh api --method POST "repos/$R/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SIGN_BASE" > created-tag.json
+          jq -e --arg h "$SIGN_BASE" '.ref=="refs/tags/v1.0.8" and .object.type=="commit" and .object.sha==$h' created-tag.json >/dev/null
+          gh api "repos/$R/git/ref/tags/$TAG" > verified-tag.json
+          jq -e --arg h "$SIGN_BASE" '.object.type=="commit" and .object.sha==$h' verified-tag.json >/dev/null
+          gh api --method PATCH "repos/$R/releases/$ID" -F draft=false -f tag_name="$TAG" -f make_latest=true > published-release-response.json
+          jq -e --arg a "$APK" --arg d "sha256:$SIGN_APK_SHA" '.id==494073358 and .tag_name=="v1.0.8" and .draft==false and .prerelease==false and ([.assets[].name]|sort)==([$a,($a+".sha256")]|sort) and any(.assets[]; .name==$a and .digest==$d and .size==18855971)' published-release-response.json >/dev/null
+          gh api "repos/$R/releases/latest" > published-release.json
+          jq -e --arg a "$APK" --arg d "sha256:$SIGN_APK_SHA" '.id==494073358 and .tag_name=="v1.0.8" and .draft==false and .prerelease==false and ([.assets[].name]|sort)==([$a,($a+".sha256")]|sort) and any(.assets[]; .name==$a and .digest==$d and .size==18855971)' published-release.json >/dev/null
+          mkdir public-download
+          curl -fsSL --retry 3 "https://github.com/$R/releases/download/$TAG/$APK" -o "public-download/$APK"
+          curl -fsSL --retry 3 "https://github.com/$R/releases/download/$TAG/$APK.sha256" -o "public-download/$APK.sha256"
+          cmp "$APK" "public-download/$APK"
+          cmp "$APK.sha256" "public-download/$APK.sha256"
+          (cd public-download; sha256sum -c "$APK.sha256")
+          echo 'ORIGINAL_RELEASE_PUBLIC_DOWNLOAD_VERIFIED' > publication-status.txt
+      - name: Retain publication proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ps5-android-v108-finalization-receipt
+          path: ${{ runner.temp }}/publish-proof/*.json
+          if-no-files-found: warn
+          retention-days: 14
