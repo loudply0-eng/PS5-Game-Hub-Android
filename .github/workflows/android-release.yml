@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - "v*"
+      # v1.0.8 already signed and verified: protected run 51256043345, artifact 17630042368.
+      # The owner-only protected tag publishes those exact bytes; do not rebuild that single tag.
+      - "!v1.0.8"
     branches:
       - "integration/native-engine-and-auto-updater-2026-11-25"
       - "main"
