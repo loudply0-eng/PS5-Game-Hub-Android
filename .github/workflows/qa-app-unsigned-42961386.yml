@@ -1,0 +1,246 @@
+name: QA exact public Kyty Android app unsigned
+on:
+  push:
+    branches: [qa/app-unsigned-42961386-20261223]
+    paths: [".github/workflows/qa-app-unsigned-42961386.yml"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qa-app-unsigned-42961386
+  cancel-in-progress: true
+jobs:
+  app:
+    if: github.repository == 'loudply0-eng/PS5-Game-Hub-Android' && github.ref == 'refs/heads/qa/app-unsigned-42961386-20261223'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      NDK_VERSION: 28.2.13676358
+      BUILDER_BASE: 7175e6f3dd4bdf43ba47e93205834eb6a9c387e3
+      ENGINE_SHA: 42961386e6e7bf229f559d240ae68b6ae891423e
+      SDL_SHA: fa2c02bb6e21974a89ea9824bc53c9932abe5f9c
+      NATIVE_RUN: 51248592069
+      NATIVE_JOB: 158302130877
+      NATIVE_HEAD: b3e1682665f3c271bbe0025e0ce6f01101c7eac8
+      NATIVE_ARTIFACT: 17628011974
+      NATIVE_SHA: 7c906ccbe6ecdecf202fa753062ec413222ebe927d09e31a56d47958d16f01d3
+      APP_VERSION: 1.0.7
+      APP_CODE: 100027
+    steps:
+      - name: Verify isolated workflow branch on exact public Builder base
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 2
+      - name: Verify branch adds only this workflow
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD^)" = "$BUILDER_BASE"
+          test "$(git diff-tree --no-commit-id --name-status -r HEAD)" = "$(printf 'A\t.github/workflows/qa-app-unsigned-42961386.yml')"
+          mkdir -p "$RUNNER_TEMP/qa-app-evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/qa-app-evidence/workflow-head.txt"
+
+      - name: Verify and recover exact public native CI artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          R="$GITHUB_REPOSITORY"
+          E="$RUNNER_TEMP/qa-app-evidence"
+          gh api "repos/$R/actions/runs/$NATIVE_RUN" > "$E/native-run.json"
+          gh api "repos/$R/actions/jobs/$NATIVE_JOB" > "$E/native-job.json"
+          gh api "repos/$R/actions/artifacts/$NATIVE_ARTIFACT" > "$E/native-artifact.json"
+          jq -e --arg h "$NATIVE_HEAD" --arg r "$R" '.head_sha==$h and .status=="completed" and .conclusion=="success" and .head_branch=="qa/native-engine-42961386-20261223" and .repository.full_name==$r' "$E/native-run.json" >/dev/null
+          jq -e --argjson run "$NATIVE_RUN" '.run_id==$run and .status=="completed" and .conclusion=="success"' "$E/native-job.json" >/dev/null
+          jq -e --argjson run "$NATIVE_RUN" --arg d "sha256:$NATIVE_SHA" '.expired==false and .workflow_run.id==$run and .size_in_bytes==102477186 and .digest==$d' "$E/native-artifact.json" >/dev/null
+          gh api "repos/$R/actions/artifacts/$NATIVE_ARTIFACT/zip" > "$RUNNER_TEMP/native.zip"
+          test "$(stat -c%s "$RUNNER_TEMP/native.zip")" = 102477186
+          printf '%s  %s\n' "$NATIVE_SHA" "$RUNNER_TEMP/native.zip" | sha256sum -c
+          python3 - "$RUNNER_TEMP/native.zip" "$RUNNER_TEMP/native-raw" <<'PY'
+          import hashlib,pathlib,sys,zipfile
+          src,dst=map(pathlib.Path,sys.argv[1:]);dst.mkdir()
+          expected={
+            'libmain.so': (361411504,'33963a2ae8fc6f855c3fdb38b8b9f3c727e08d3c7cb4b4c7541d640222d8f50b'),
+            'libSDL3.so': (11937536,'743333bb73bb7f65923fa4713ef0992839cad10e24b22e8d0cb1cefae4269a92'),
+            'libhook_impl.so': (1815896,'ec3e437a78300a781cc6fedfbd6d9d619ba677b79dfe83ab51f7282efe149d84'),
+            'libfile_redirect_hook.so': (6840,'c52fba76c68a87df8b018f692b1f1a50e2abdd06ac2981e5c7611bdac97cf58b'),
+            'libmain_hook.so': (8376,'9233cb4457ae37cc69ce4b97fdcd94d6e5bc786f54a2e4b8f3b2544bacb1c67a'),
+            'libgsl_alloc_hook.so': (8160,'ad6e3716bba3109c52c4f79b725954b37fdd4d63340f91ca5a9b100ed446a189'),
+          }
+          with zipfile.ZipFile(src) as z:
+            assert z.testzip() is None
+            assert len(z.namelist()) == len(set(z.namelist()))
+            for name,(size,digest) in expected.items():
+              info=z.getinfo(name); assert info.file_size==size
+              h=hashlib.sha256()
+              with z.open(info) as i,(dst/name).open('xb') as o:
+                for block in iter(lambda:i.read(1024*1024),b''): h.update(block);o.write(block)
+              assert h.hexdigest()==digest, name
+          PY
+
+      - name: Restore only original public app source and exact SDL3 Java glue
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ENGINE="$RUNNER_TEMP/kyty-engine"
+          git clone --no-checkout https://github.com/loudply0-eng/KytyPS5-Android.git "$ENGINE"
+          git -C "$ENGINE" checkout --detach "$ENGINE_SHA"
+          test "$(git -C "$ENGINE" rev-parse HEAD)" = "$ENGINE_SHA"
+          test "$(git -C "$ENGINE" ls-tree HEAD 3rdparty/SDL3 | awk '{print $1,$2,$3}')" = "160000 commit $SDL_SHA"
+          test "$(git -C "$ENGINE" config -f .gitmodules --get submodule.3rdparty/SDL3.url)" = "https://github.com/libsdl-org/SDL.git"
+          git -C "$ENGINE" submodule update --init -- 3rdparty/SDL3
+          test "$(git -C "$ENGINE/3rdparty/SDL3" rev-parse HEAD)" = "$SDL_SHA"
+          test "$(git -C "$ENGINE/3rdparty/SDL3" rev-parse HEAD^{tree})" = 63fb5d2d9284bec19789d10d5820c99405a15e45
+          test -d "$ENGINE/3rdparty/SDL3/android-project/app/src/main/java/org/libsdl/app"
+          test -z "$(git -C "$ENGINE" status --porcelain)"
+          printf 'Builder=%s\nEngine=%s\nSDL3=%s\n' "$BUILDER_BASE" "$ENGINE_SHA" "$SDL_SHA" > "$RUNNER_TEMP/qa-app-evidence/source-pins.txt"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install genuine Android app tools and original NDK
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses
+          set -o pipefail
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
+          grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*28\.2\.13676358' "$ANDROID_SDK_ROOT/ndk/$NDK_VERSION/source.properties"
+
+      - name: Stage the six native libraries using original strip-debug rule
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          TC="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          ST="$RUNNER_TEMP/kyty-native"
+          RAW="$RUNNER_TEMP/native-raw"
+          mkdir -p "$ST/3rdparty/SDL3" "$ST/3rdparty/libadrenotools/src/hook"
+          "$TC/llvm-strip" --strip-debug -o "$ST/libmain.so" "$RAW/libmain.so"
+          test "$(sha256sum "$ST/libmain.so"|cut -d' ' -f1)" = 812a1828a23843db67d973edb32f8bf5588470ed1caa2a05799b670a9bf5e1f8
+          cp "$RAW/libSDL3.so" "$ST/3rdparty/SDL3/"
+          for n in libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do cp "$RAW/$n" "$ST/3rdparty/libadrenotools/src/hook/"; done
+          find "$ST" -type f -name '*.so' -print0 | while IFS= read -r -d '' p; do
+            "$TC/llvm-readelf" -h "$p" | grep -Eq 'Machine:[[:space:]]+AArch64'
+            sha256sum "$p"
+          done > "$RUNNER_TEMP/qa-app-evidence/native-stage-sha256.txt"
+
+      - name: Add only an isolated unsigned QA variant, preserve production release guard
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ENGINE="$RUNNER_TEMP/kyty-engine"
+          python3 - "$ENGINE/android/app/build.gradle.kts" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1]); original=p.read_text()
+          old='''        release {
+                      isMinifyEnabled = false
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+          '''
+          assert original.count(old)==1
+          qa='''        create("qa") {
+                      initWith(getByName("release"))
+                      signingConfig = null
+                  }
+          '''
+          changed=original.replace(old,old+'\n'+qa)
+          assert changed.replace(old+'\n'+qa,old)==original
+          assert 'if (name == "preReleaseBuild") dependsOn(validateReleaseSigning)' in changed
+          assert 'Refusing unsigned release; missing signing values' in changed
+          p.write_text(changed)
+          PY
+          test "$(git -C "$ENGINE" diff --name-only)" = android/app/build.gradle.kts
+          git -C "$ENGINE" diff -- android/app/build.gradle.kts > "$RUNNER_TEMP/qa-app-evidence/unsigned-qa-only.patch"
+          for v in ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_SIGNING_CERT_SHA256; do
+            test -z "${!v:-}"
+          done
+      - name: Run original unit tests and assemble unsigned QA only
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$RUNNER_TEMP/kyty-engine/android"
+          printf 'sdk.dir=%s\n' "$ANDROID_SDK_ROOT" > local.properties
+          ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleQa \
+            -PkytyNativeDir="$RUNNER_TEMP/kyty-native" \
+            -PappVersion="$APP_VERSION" -PappVersionCode="$APP_CODE" \
+            | tee "$RUNNER_TEMP/qa-app-evidence/gradle-test-build.log"
+          test -d app/build/test-results/testDebugUnitTest
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as E
+          reports=list(pathlib.Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'))
+          assert reports
+          roots=[E.parse(p).getroot() for p in reports]
+          count=sum(int(x.get('tests','0')) for x in roots)
+          assert count>0 and not any(int(x.get('failures','0')) or int(x.get('errors','0')) for x in roots)
+          print('Actual passing unit tests:',count)
+          PY
+          mkdir -p "$RUNNER_TEMP/qa-app-evidence/unit-test-reports"
+          cp app/build/test-results/testDebugUnitTest/TEST-*.xml "$RUNNER_TEMP/qa-app-evidence/unit-test-reports/"
+
+      - name: Verify exact app identity, genuinely unsigned APK, bundled driver and all six ARM64 libraries
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$RUNNER_TEMP/kyty-engine/android"
+          shopt -s nullglob
+          candidates=(app/build/outputs/apk/qa/*.apk)
+          test "${#candidates[@]}" = 1
+          APK="${candidates[0]}"
+          E="$RUNNER_TEMP/qa-app-evidence"
+          AAPT="$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+          TC="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$AAPT" dump badging "$APK" | tee "$E/apk-badging.txt"
+          grep -F "package: name='com.ps5gamehub.android' versionCode='100027' versionName='1.0.7'" "$E/apk-badging.txt"
+          grep -Fx "sdkVersion:'31'" "$E/apk-badging.txt"
+          grep -Fx "targetSdkVersion:'35'" "$E/apk-badging.txt"
+          "$AAPT" dump permissions "$APK" | tee "$E/apk-permissions.txt" | grep -F android.permission.REQUEST_INSTALL_PACKAGES
+          if "$APKSIGNER" verify --verbose --print-certs "$APK" > "$E/apksigner-unsigned-proof.txt" 2>&1; then exit 1; fi
+          python3 - "$APK" "$RUNNER_TEMP/qa-native-embedded" <<'PY'
+          import zipfile,pathlib,sys,hashlib,struct,re
+          apk,out=map(pathlib.Path,sys.argv[1:]);out.mkdir()
+          names={'libmain.so','libSDL3.so','libhook_impl.so','libmain_hook.so','libfile_redirect_hook.so','libgsl_alloc_hook.so'}
+          with zipfile.ZipFile(apk) as z:
+            assert z.testzip() is None
+            entries=z.namelist();assert len(entries)==len(set(entries))
+            assert not any(re.match(r'META-INF/[^/]+\.(RSA|DSA|EC|SF)$', x, re.I) for x in entries)
+            libpaths={x for x in entries if x.startswith('lib/') and x.endswith('.so')}
+            assert libpaths=={'lib/arm64-v8a/'+n for n in names},libpaths
+            for n in names:(out/n).write_bytes(z.read('lib/arm64-v8a/'+n))
+            assert hashlib.sha256(z.read('assets/gpu_drivers/mainline-turnip-v32.zip')).hexdigest()=='a40b086926916e3960c832fce3014c26ec946b956c46681a726d927e2700ad10'
+          with apk.open('rb') as f:
+            f.seek(0,2);size=f.tell();offset=max(0,size-65557);f.seek(offset);tail=f.read();i=tail.rfind(b'PK\x05\x06');assert i>=0
+            central=struct.unpack_from('<I',tail,i+16)[0];assert central>=16
+            f.seek(central-16);assert f.read(16)!=b'APK Sig Block 42'
+          PY
+          ST="$RUNNER_TEMP/kyty-native"
+          for n in libmain.so libSDL3.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+            actual="$RUNNER_TEMP/qa-native-embedded/$n"
+            p="$(find "$ST" -type f -name "$n" -print)"; test -s "$p"
+            "$TC/llvm-readelf" -h "$actual" | grep -Eq 'Machine:[[:space:]]+AArch64'
+            if ! cmp -s "$p" "$actual"; then
+              "$TC/llvm-strip" --strip-unneeded -o "$RUNNER_TEMP/strip-$n" "$p"
+              cmp -s "$RUNNER_TEMP/strip-$n" "$actual"
+            fi
+            sha256sum "$actual"
+          done > "$E/apk-native-sha256.txt"
+          cp "$APK" "$E/PS5-GameHub-1.0.7-100027-QA-unsigned.apk"
+          (cd "$E"; sha256sum PS5-GameHub-1.0.7-100027-QA-unsigned.apk > APK-SHA256.txt)
+
+      - name: Retain unsigned QA artifact and verification receipts only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ps5-app-qa-unsigned-1.0.7-100027
+          path: ${{ runner.temp }}/qa-app-evidence/
+          if-no-files-found: error
+          retention-days: 14
