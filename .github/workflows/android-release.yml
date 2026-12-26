@@ -228,7 +228,13 @@ jobs:
           AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           READELF="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          "$AAPT" dump badging "$APK" | grep -F "package: name='com.ps5gamehub.android'"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -F "package: name='com.ps5gamehub.android'"
+          printf '%s\n' "$BADGING" | grep -F "versionName='$RELEASE_VERSION'"
+          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\\1/p" | head -n 1)"
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] && (( VERSION_CODE > 0 )) || {
+            echo "APK versionCode missing or invalid"; exit 1;
+          }
           "$AAPT" dump permissions "$APK" | grep -F "android.permission.REQUEST_INSTALL_PACKAGES"
           for name in libmain.so libSDL3.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
             unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/$name" || {
