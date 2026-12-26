@@ -44,12 +44,12 @@ jobs:
           set -Eeuo pipefail
           ENGINE_SHA="$(sed -nE 's/^[[:space:]]*ENGINE_SHA:[[:space:]]*([0-9a-f]{40})[[:space:]]*$/\1/p' .github/workflows/android-release.yml | head -n 1)"
           [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          git clone --quiet --no-checkout https://github.com/loudply0-eng/KytyPS5-Android.git engine
-          git -C engine checkout --quiet --detach "$ENGINE_SHA"
-          git -C engine submodule update --init --recursive
-          test "$(git -C engine rev-parse HEAD)" = "$ENGINE_SHA"
+          git clone --quiet --no-checkout https://github.com/loudply0-eng/KytyPS5-Android.git _ci_engine_src
+          git -C _ci_engine_src checkout --quiet --detach "$ENGINE_SHA"
+          git -C _ci_engine_src submodule update --init --recursive
+          test "$(git -C _ci_engine_src rev-parse HEAD)" = "$ENGINE_SHA"
       - name: Compile and run unit tests without production signing
-        working-directory: engine/android
+        working-directory: _ci_engine_src/android
         shell: bash
         run: |
           set -Eeuo pipefail
