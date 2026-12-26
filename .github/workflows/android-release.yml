@@ -45,7 +45,7 @@ jobs:
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
       NDK_VERSION: 28.2.13676358
       ENGINE_DIR: engine/KytyPS5-Android
-      ENGINE_SHA: 42961386e6e7bf229f559d240ae68b6ae891423e
+      ENGINE_SHA: 718ec037868401a15d5108ebe52bf73c7b061b94
     steps:
       - name: Validate version, production signing secrets, and publication mode
         shell: bash
