@@ -1,0 +1,59 @@
+name: Unified engine Android compile gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/android-release.yml"
+      - ".github/workflows/unified-engine-android-compile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile pinned engine Android app (unsigned debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Java 21
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Android SDK 36
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses
+          set -o pipefail
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+      - name: Checkout pinned engine source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ENGINE_SHA="$(sed -nE 's/^[[:space:]]*ENGINE_SHA:[[:space:]]*([0-9a-f]{40})[[:space:]]*$/\1/p' .github/workflows/android-release.yml | head -n 1)"
+          [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git clone --quiet --no-checkout https://github.com/loudply0-eng/KytyPS5-Android.git _ci_engine_src
+          git -C _ci_engine_src checkout --quiet --detach "$ENGINE_SHA"
+          git -C _ci_engine_src submodule update --init --recursive
+          test "$(git -C _ci_engine_src rev-parse HEAD)" = "$ENGINE_SHA"
+      - name: Compile and run unit tests without production signing
+        working-directory: _ci_engine_src/android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace -PkytyBundleDrivers=false testDebugUnitTest assembleDebug
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          echo "Unsigned engine debug compilation succeeded. No native engine or production signature validated."

@@ -1,0 +1,42 @@
+name: Official v1.0.9 engine source gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/android-release.yml"
+      - ".github/workflows/official-engine-source-gate.yml"
+      - "app/build.gradle.kts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout official application
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify official identity and pinned engine source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          grep -Fq 'applicationId = "com.ps5gamehub.android"' app/build.gradle.kts
+          grep -Fq 'namespace = "com.ps5gamehub.android"' app/build.gradle.kts
+          ENGINE_SHA="$(sed -nE 's/^[[:space:]]*ENGINE_SHA:[[:space:]]*([0-9a-f]{40})[[:space:]]*$/\1/p' .github/workflows/android-release.yml | head -n 1)"
+          [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/loudply0-eng/KytyPS5-Android.git engine-source
+          git -C engine-source checkout --quiet --detach "$ENGINE_SHA"
+          test "$(git -C engine-source rev-parse HEAD)" = "$ENGINE_SHA"
+          test -s engine-source/android/app/src/main/java/com/kytyps5/android/GameDiagnosticLog.kt
+          test -s engine-source/android/app/src/main/java/com/kytyps5/android/SettingsActivity.kt
+          test -s engine-source/android/app/src/main/java/com/kytyps5/android/LauncherSettings.kt
+          grep -Fq 'interfaceOrientation' engine-source/android/app/src/main/java/com/kytyps5/android/LauncherSettings.kt
+          grep -Fq 'shareGameLog' engine-source/android/app/src/main/java/com/kytyps5/android/SettingsActivity.kt
+          grep -Fq 'native_library_link_error' engine-source/android/app/src/main/java/com/kytyps5/android/GameActivity.kt
+          echo "Official package and engine source gate passed at $ENGINE_SHA"
+          echo "NOTE: This gate does not build native binaries, verify signing or test gameplay."
