@@ -282,6 +282,36 @@ jobs:
           echo "Signed APK SHA-256:"
           cat "$APK.sha256"
 
+      - name: Verify upgrade compatibility against official v1.0.8 APK
+        working-directory: engine/KytyPS5-Android/android
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          BASELINE="$RUNNER_TEMP/official-v1.0.8.apk"
+          mkdir -p "$RUNNER_TEMP/official-baseline"
+          gh release download v1.0.8 --repo "$GITHUB_REPOSITORY" \
+            --pattern 'PS5-Game-Hub-1.0.8.apk' --dir "$RUNNER_TEMP/official-baseline"
+          cp "$RUNNER_TEMP/official-baseline/PS5-Game-Hub-1.0.8.apk" "$BASELINE"
+          echo '2b48e6264e43b70b59892cfc1d4393ccb38c231cc7c75a863d477d470a20f470  '"$BASELINE" | sha256sum --check
+          NEW="app/build/outputs/apk/release/app-release.apk"
+          baseline_badging="$("$AAPT" dump badging "$BASELINE")"
+          new_badging="$("$AAPT" dump badging "$NEW")"
+          baseline_package="$(sed -nE "s/^package: name='([^']+)'.*/\\1/p" <<< "$baseline_badging" | head -1)"
+          new_package="$(sed -nE "s/^package: name='([^']+)'.*/\\1/p" <<< "$new_badging" | head -1)"
+          baseline_code="$(sed -nE "s/^package:.*versionCode='([0-9]+)'.*/\\1/p" <<< "$baseline_badging" | head -1)"
+          new_code="$(sed -nE "s/^package:.*versionCode='([0-9]+)'.*/\\1/p" <<< "$new_badging" | head -1)"
+          [[ "$baseline_package" == 'com.ps5gamehub.android' && "$new_package" == "$baseline_package" ]]
+          [[ "$baseline_code" =~ ^[0-9]+$ && "$new_code" =~ ^[0-9]+$ ]]
+          (( new_code > baseline_code )) || { echo "Upgrade blocked: versionCode $new_code is not newer than $baseline_code"; exit 1; }
+          baseline_cert="$("$APKSIGNER" verify --print-certs "$BASELINE" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\\1/p' | head -1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          new_cert="$("$APKSIGNER" verify --print-certs "$NEW" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\\1/p' | head -1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ -n "$baseline_cert" && "$new_cert" == "$baseline_cert" ]] || { echo 'Upgrade blocked: signing certificate differs from official v1.0.8'; exit 1; }
+          echo "Verified in-place upgrade metadata: $baseline_package, versionCode $baseline_code -> $new_code, original certificate preserved."
+
       - name: Upload signed production APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
