@@ -55,5 +55,11 @@ jobs:
           set -Eeuo pipefail
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace -PkytyBundleDrivers=false testDebugUnitTest assembleDebug
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          echo "Unsigned engine debug compilation succeeded. No native engine or production signature validated."
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          AAPT="$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          printf '%s\\n' "$BADGING" | grep -F "package: name=\'com.ps5gamehub.android\'"
+          printf '%s\\n' "$BADGING" | grep -F "sdkVersion:\'31\'"
+          echo "Unsigned engine debug compilation and official package ID verified."
+          echo "NOTE: Native engine libraries, original signing certificate and in-place upgrade are NOT validated by this job."
