@@ -165,6 +165,20 @@ jobs:
           test -s _Build/android/libmain.so
           test -s _Build/android/3rdparty/SDL3/libSDL3.so
 
+      - name: Set up .NET 10 for Kraken NativeAOT
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Kraken NativeAOT decoder and JNI bridge
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash android/kraken/build-android.sh "$PWD/_Build/android"
+          test -s _Build/android/libkyty_kraken.so
+          test -s _Build/android/libkyty_kraken_jni.so
+
       - name: Stage and verify every required ARM64 native library
         working-directory: engine/KytyPS5-Android
         shell: bash
