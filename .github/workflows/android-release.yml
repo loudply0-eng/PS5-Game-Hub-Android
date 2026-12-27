@@ -236,7 +236,9 @@ jobs:
             echo "APK versionCode missing or invalid"; exit 1;
           }
           "$AAPT" dump permissions "$APK" | grep -F "android.permission.REQUEST_INSTALL_PACKAGES"
-          for name in libmain.so libSDL3.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+          # The pinned PKG inspector requires both Kraken decoder libraries for compressed blocks.
+          # Fail closed rather than publishing a signed APK with silently missing capabilities.
+          for name in libmain.so libSDL3.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libkyty_kraken.so libkyty_kraken_jni.so; do
             unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/$name" || {
               echo "APK is missing required ARM64 library: $name"; exit 1;
             }
