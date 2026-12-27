@@ -183,7 +183,15 @@ jobs:
             test -s "$HOOK_SRC/$name" || { echo "Missing native library: $name"; exit 1; }
             cp "$HOOK_SRC/$name" "$ST/3rdparty/libadrenotools/src/hook/"
           done
+          # Kraken decoder and JNI bridge are mandatory for this pinned engine.
+          # Refuse a partial native bundle before any signing or publishing step.
+          for name in libkyty_kraken.so libkyty_kraken_jni.so; do
+            test -s "_Build/android/$name" || { echo "Missing required Kraken build output: $name"; exit 1; }
+            cp "_Build/android/$name" "$ST/$name"
+          done
           files=(
+            "$ST/libkyty_kraken.so"
+            "$ST/libkyty_kraken_jni.so"
             "$ST/libmain.so"
             "$ST/3rdparty/SDL3/libSDL3.so"
             "$ST/3rdparty/libadrenotools/src/hook/libhook_impl.so"
