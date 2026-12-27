@@ -95,6 +95,23 @@ jobs:
           test -s _Build/android/libmain.so
           test -s _Build/android/3rdparty/SDL3/libSDL3.so
 
+      - name: Diagnose Kraken native build targets and outputs
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "=== Native output inventory ==="
+          find _Build/android -type f -name '*.so' -print | sort
+          echo "=== Kraken source and build references ==="
+          grep -RInE 'kyty_kraken|kraken_jni|add_library.*kraken' CMakeLists.txt Source android scripts --include='CMakeLists.txt' --include='*.cmake' --include='*.sh' --include='*.kts' 2>/dev/null | head -80 || true
+          echo "=== Kraken CMake/Ninja targets ==="
+          ninja -C _Build/android -t targets all | grep -i kraken | head -40 || true
+          echo "=== Required decoder availability ==="
+          for name in libkyty_kraken.so libkyty_kraken_jni.so; do
+            if ! find _Build/android -type f -name "$name" -print -quit | grep -q .; then
+              echo "::warning::Missing $name: pinned engine build does not currently provide this required library"
+            fi
+          done
       - name: Stage and verify every required ARM64 native library
         working-directory: engine/KytyPS5-Android
         shell: bash
