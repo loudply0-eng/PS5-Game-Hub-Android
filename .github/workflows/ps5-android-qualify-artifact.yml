@@ -1,0 +1,137 @@
+name: Qualify exact PS5 Android artifact (inert reusable gate)
+# No on-push, tag, schedule, dispatch or workflow_run trigger. This workflow cannot
+# sign, promote, publish, or operate on Oracle. A reviewed caller must opt in.
+on:
+  workflow_call:
+    inputs:
+      activate:
+        type: boolean
+        required: false
+        default: false
+      intent_json:
+        type: string
+        required: true
+    outputs:
+      qualified:
+        description: "Read-only qualification result for exact signed artifact"
+        value: "${{ jobs.qualify.outputs.qualified }}"
+      receipt_sha256:
+        value: "${{ jobs.qualify.outputs.receipt_sha256 }}"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  qualify:
+    if: inputs.activate == true && github.repository == 'loudply0-eng/PS5-Game-Hub-Android' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      qualified: "${{ steps.proof.outputs.qualified }}"
+      receipt_sha256: "${{ steps.proof.outputs.receipt_sha256 }}"
+    steps:
+      - name: Checkout exact protected source (no persisted credentials)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - name: Validate disabled-by-default intent and exact source
+        id: intent
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          QUALIFICATION_INTENT: "${{ inputs.intent_json }}"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" > "$RUNNER_TEMP/ps5-main.json"
+          jq -e --arg h "$GITHUB_SHA" '.protected==true and .commit.sha==$h' "$RUNNER_TEMP/ps5-main.json" >/dev/null
+          printf "%s\n" "$QUALIFICATION_INTENT" > "$RUNNER_TEMP/ps5-android-intent.json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg h "$GITHUB_SHA" '
+            .enabled==true and .repository==$repo and .commit==$h
+            and (.workflow_path==".github/workflows/ps5-android-sign-qualified.yml")
+            and (.run_id|type=="number" and .>0)
+            and (.artifact_id|type=="number" and .>0)
+            and (.unsigned_artifact_id|type=="number" and .>0)
+            and (.unsigned_run_id|type=="number" and .>0)
+            and (.unsigned_workflow_path==".github/workflows/ps5-android-build-qualified.yml")
+            and ([.artifact_sha256,.unsigned_artifact_sha256,.apk_sha256,.unsigned_apk_sha256,.baseline_apk_sha256]|all(type=="string" and test("^[0-9a-f]{64}$")))
+            and ([.artifact_size,.unsigned_artifact_size,.apk_size,.unsigned_apk_size,.baseline_code,.version_code]|all(type=="number" and .>0 and .==floor))
+            and ([.version,.baseline_version]|all(type=="string" and test("^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$")))
+          ' "$RUNNER_TEMP/ps5-android-intent.json" >/dev/null
+          mkdir -m700 "$RUNNER_TEMP/ps5-qualify"
+      - name: Recover exact artifact metadata and bytes (read only)
+        env:
+          GH_TOKEN: "${{ github.token }}"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          E="$RUNNER_TEMP/ps5-qualify"; I="$RUNNER_TEMP/ps5-android-intent.json"
+          for lane in signed unsigned; do
+            if [[ "$lane" == signed ]]; then
+              R="$(jq -r .run_id "$I")"; A="$(jq -r .artifact_id "$I")"
+              H="$(jq -r .artifact_sha256 "$I")"; S="$(jq -r .artifact_size "$I")"; W="$(jq -r .workflow_path "$I")"
+            else
+              R="$(jq -r .unsigned_run_id "$I")"; A="$(jq -r .unsigned_artifact_id "$I")"
+              H="$(jq -r .unsigned_artifact_sha256 "$I")"; S="$(jq -r .unsigned_artifact_size "$I")"; W="$(jq -r .unsigned_workflow_path "$I")"
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$R" > "$E/$lane-run.json"
+            jq -e --argjson r "$R" --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg w "$W" '
+              .id==$r and .repository.full_name==$repo and .head_repository.full_name==$repo
+              and .head_sha==$sha and .head_branch=="main" and .run_attempt==1
+              and .status=="completed" and .conclusion=="success" and .path==$w
+            ' "$E/$lane-run.json" >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$A" > "$E/$lane-artifact.json"
+            jq -e --argjson a "$A" --argjson r "$R" --argjson s "$S" --arg sha "$GITHUB_SHA" --arg h "sha256:$H" '
+              .id==$a and .expired==false and .size_in_bytes==$s and .digest==$h
+              and .workflow_run.id==$r and .workflow_run.head_sha==$sha
+            ' "$E/$lane-artifact.json" >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$A/zip" > "$E/$lane.zip"
+            test "$(stat -c %s "$E/$lane.zip")" = "$S"
+            printf '%s  %s\n' "$H" "$E/$lane.zip" | sha256sum -c
+          done
+      - name: Recover current original stable baseline, never write a release
+        env:
+          GH_TOKEN: "${{ github.token }}"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          E="$RUNNER_TEMP/ps5-qualify"; I="$RUNNER_TEMP/ps5-android-intent.json"
+          V="$(jq -r .baseline_version "$I")"; T="$(jq -r .version "$I")"; H="$(jq -r .baseline_apk_sha256 "$I")"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$E/latest.json"
+          jq -e --arg tag "v$V" --arg a "PS5-Game-Hub-$V.apk" --arg h "sha256:$H" '
+            .tag_name==$tag and .draft==false and .prerelease==false
+            and ([.assets[]|select(.name|endswith(".apk"))]|length)==1
+            and any(.assets[];.name==$a and .digest==$h)
+          ' "$E/latest.json" >/dev/null
+          gh release download "v$V" --repo "$GITHUB_REPOSITORY" --pattern "PS5-Game-Hub-$V.apk" --dir "$E"
+          mv "$E/PS5-Game-Hub-$V.apk" "$E/baseline.apk"
+          printf '%s  %s\n' "$H" "$E/baseline.apk" | sha256sum -c
+          for endpoint in "releases/tags/v$T" "git/ref/tags/v$T"; do
+            if gh api "repos/$GITHUB_REPOSITORY/$endpoint" > /dev/null 2>"$E/absence.txt"; then
+              echo 'Refusing qualification: target exists'; exit 1
+            fi
+            grep -Eq 'HTTP 404' "$E/absence.txt"
+          done
+      - name: Verify exact APK evidence and construct qualification receipt
+        id: proof
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt"
+          python3 qa/release-automation/qualify-artifact.py "$RUNNER_TEMP/ps5-qualify" "$RUNNER_TEMP/ps5-android-intent.json" "$RUNNER_TEMP/ps5-main.json"
+          node -e 'const fs=require("node:fs");const {validateQualifiedRelease}=require("./qa/release-automation/qualified-release-guard.cjs");const evidence=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(JSON.stringify(validateQualifiedRelease(evidence))+"\n");' "$RUNNER_TEMP/ps5-qualify/evidence.json" > "$RUNNER_TEMP/ps5-qualify/qualified-receipt.json"
+          H="$(sha256sum "$RUNNER_TEMP/ps5-qualify/qualified-receipt.json" | cut -d' ' -f1)"
+          [[ "$H" =~ ^[0-9a-f]{64}$ ]]
+          printf 'qualified=true\nreceipt_sha256=%s\n' "$H" >> "$GITHUB_OUTPUT"
+      - name: Retain qualification receipt only, no APK/key/credential
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ps5-android-qualified-receipt-${{ github.run_id }}
+          path: "${{ runner.temp }}/ps5-qualify/qualified-receipt.json"
+          if-no-files-found: error
+          retention-days: 7
