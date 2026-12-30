@@ -1,0 +1,50 @@
+// INERT DRAFT — evidence normalization only. No network, files, credentials, mutation or publication.
+// Call only after a separately reviewed authenticated GitHub REST adapter has verified origin,
+// exact URLs, response status and complete pagination. Never accept untrusted JSON as proof.
+const repo="loudply0-eng/PS5-Game-Hub-Android", jobName="Build signed KytyPS5 Game Hub production APK";
+function normalizeActionsMetadata(expected,run,jobs,artifacts) {
+ const need=(v,label)=>{if(v!==true)throw new Error(label)};
+ const pos=v=>Number.isSafeInteger(v)&&v>0;
+ const sha=v=>typeof v==="string"&&/^[a-f0-9]{40}$/.test(v);
+ const size=v=>pos(v);
+ need(expected?.repo===repo&&pos(expected.run)&&pos(expected.job)&&pos(expected.artifact)&&sha(expected.source)&&/^ps5-game-hub-production-apk-[1-9][0-9]*$/.test(expected.artifactName),"expected receipt");
+ need(run?.id===expected.run&&run.repository?.full_name===repo&&run.head_repository?.full_name===repo&&pos(run.repository.id)&&run.head_repository.id===run.repository.id,"repo/run identity");
+ need(run.path===".github/workflows/android-release.yml"&&run.event==="workflow_dispatch"&&run.head_branch==="main"&&run.head_sha===expected.source&&run.run_attempt===1&&run.status==="completed"&&run.conclusion==="success","run provenance");
+ need(Array.isArray(jobs?.jobs)&&Number.isSafeInteger(jobs.total_count)&&jobs.total_count===jobs.jobs.length&&jobs.total_count>0,"job completeness");
+ need(new Set(jobs.jobs.map(x=>x.id)).size===jobs.jobs.length,"duplicate jobs");
+ const j=jobs.jobs.filter(x=>x.id===expected.job);
+ need(j.length===1&&j[0].name===jobName&&j[0].run_id===run.id&&j[0].run_attempt===1&&j[0].head_sha===expected.source&&j[0].status==="completed"&&j[0].conclusion==="success","job provenance");
+ need(Array.isArray(artifacts?.artifacts)&&Number.isSafeInteger(artifacts.total_count)&&artifacts.total_count===artifacts.artifacts.length&&artifacts.total_count>0,"artifact completeness");
+ need(new Set(artifacts.artifacts.map(x=>x.id)).size===artifacts.artifacts.length,"duplicate artifacts");
+ const a=artifacts.artifacts.filter(x=>x.name===expected.artifactName||x.id===expected.artifact);
+ need(a.length===1&&a[0].name===expected.artifactName&&a[0].id===expected.artifact&&a[0].expired===false&&size(a[0].size_in_bytes)&&typeof a[0].digest==="string"&&/^sha256:[a-f0-9]{64}$/.test(a[0].digest),"artifact provenance");
+ const w=a[0].workflow_run;
+ need(w?.id===run.id&&w.repository_id===run.repository.id&&w.head_repository_id===run.repository.id&&w.head_branch==="main"&&w.head_sha===expected.source,"artifact run binding");
+ return Object.freeze({run:{id:run.id,repo,path:run.path,event:run.event,branch:run.head_branch,sha:run.head_sha,attempt:run.run_attempt,status:run.status,conclusion:run.conclusion},job:{id:j[0].id,run:j[0].run_id,status:j[0].status,conclusion:j[0].conclusion},artifact:{id:a[0].id,run:w.id,sha:w.head_sha,name:a[0].name,expired:a[0].expired,size:a[0].size_in_bytes,digest:a[0].digest}});
+}
+// Synthetic fixtures only; no trusted endpoint or release qualification is exercised.
+function runFixtures(){
+ const source="a".repeat(40), name="ps5-game-hub-production-apk-32";
+ const e={repo,run:1,job:2,artifact:3,source,artifactName:name};
+ const run={id:1,repository:{id:4,full_name:repo},head_repository:{id:4,full_name:repo},path:".github/workflows/android-release.yml",event:"workflow_dispatch",head_branch:"main",head_sha:source,run_attempt:1,status:"completed",conclusion:"success"};
+ const job={total_count:1,jobs:[{id:2,run_id:1,run_attempt:1,head_sha:source,status:"completed",conclusion:"success",name:jobName}]};
+ const art={total_count:1,artifacts:[{id:3,name,size_in_bytes:100,digest:"sha256:"+"b".repeat(64),expired:false,workflow_run:{id:1,repository_id:4,head_repository_id:4,head_branch:"main",head_sha:source}}]};
+ const base=[e,run,job,art]; const good=normalizeActionsMetadata(...base); if(good.artifact.id!==3)throw Error("valid case");
+ const bad=[
+ x=>x[1].head_branch="integration/official-v1.0.9-engine-2026-12-26",
+ x=>x[1].run_attempt=2,x=>x[1].event="push",x=>x[1].head_sha="c".repeat(40),
+ x=>x[1].head_repository.id=8,x=>x[1].repository.full_name="other/repo",
+ x=>x[1].conclusion="failure",x=>x[1].path=".github/workflows/other.yml",
+ x=>x[2].total_count=2,x=>x[2].jobs[0].run_attempt=2,x=>x[2].jobs[0].name="unrelated",
+ x=>x[2].jobs[0].head_sha="c".repeat(40),x=>x[2].jobs[0].status="queued",
+ x=>{x[2].jobs.push({...x[2].jobs[0]});x[2].total_count=2},
+ x=>x[3].total_count=2,x=>x[3].artifacts[0].expired=true,x=>x[3].artifacts[0].digest=null,
+ x=>x[3].artifacts[0].size_in_bytes="100",x=>x[3].artifacts[0].workflow_run.repository_id=8,
+ x=>x[3].artifacts[0].workflow_run.head_repository_id=8,x=>x[3].artifacts[0].workflow_run.head_branch="other",
+ x=>x[3].artifacts[0].workflow_run.head_sha="c".repeat(40),
+ x=>{x[3].artifacts.push({...x[3].artifacts[0],id:9});x[3].total_count=2},
+ x=>x[0].artifact=99,x=>x[0].run="1",x=>x[3].artifacts[0].workflow_run.id=9
+ ];
+ let rejected=0;for(const mutate of bad){const x=JSON.parse(JSON.stringify(base));mutate(x);try{normalizeActionsMetadata(...x)}catch{rejected++;continue}throw Error("negative accepted")}
+ return {valid:1,rejected,expected:bad.length};
+}
