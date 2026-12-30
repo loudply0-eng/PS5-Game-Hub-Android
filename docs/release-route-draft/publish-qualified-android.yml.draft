@@ -1,0 +1,64 @@
+# INERT .draft ONLY: read-only scaffold; NO publisher, no tag/asset creation.
+# Verified adapter and owner-approved restricted publisher are intentionally missing.
+name: PS5 Android exact-artifact qualification DRAFT
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      run_id:
+        required: true
+        type: string
+      artifact_id:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+
+concurrency:
+  group: ps5-android-stable-publication
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - name: Receipt-bound preflight only (no mutation)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RUN_ID: ${{ inputs.run_id }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -Eeuo pipefail
+          test "$GITHUB_REPOSITORY" = loudply0-eng/PS5-Game-Hub-Android
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$REF_PROTECTED" = true
+          test "$RUN_ATTEMPT" = 1
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$RUN_ID" =~ ^[1-9][0-9]*$ && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags origin main
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          test "$SOURCE_SHA" = "$(git rev-parse origin/main)"
+          # Do not treat dispatch inputs or an owner-submitted JSON as trusted evidence.
+          # TODO: read pinned reviewed receipt from protected source, then collect actual
+          # run/job/artifact/API/rules metadata, archive hash and APK verification facts.
+          # TODO: invoke exact pure qualify(expected, observed) after validating schemas.
+          # Never pass untrusted evidence through shell interpolation.
+          # All later publisher operations remain intentionally unimplemented.
+          echo 'DRAFT: no trusted evidence adapter and no publisher; STOP'; exit 1
