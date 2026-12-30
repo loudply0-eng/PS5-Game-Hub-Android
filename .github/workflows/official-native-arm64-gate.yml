@@ -1,0 +1,170 @@
+name: Official v1.0.9 full native ARM64 gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/android-release.yml"
+      - ".github/workflows/official-native-arm64-gate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: official-native-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Compile ARM64 engine and verify all production native dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      NDK_VERSION: 28.2.13676358
+      ENGINE_DIR: engine/KytyPS5-Android
+      ENGINE_SHA: 718ec037868401a15d5108ebe52bf73c7b061b94
+    steps:
+      - name: Checkout official integration branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Require native engine pin matches release workflow
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          grep -Fq "ENGINE_SHA: $ENGINE_SHA" .github/workflows/android-release.yml
+      - name: Check out pinned maintained KytyPS5 source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          rm -rf "$ENGINE_DIR"
+          git clone --no-checkout https://github.com/loudply0-eng/KytyPS5-Android.git "$ENGINE_DIR"
+          git -C "$ENGINE_DIR" checkout --detach "$ENGINE_SHA"
+          git -C "$ENGINE_DIR" submodule update --init --recursive
+          test "$(git -C "$ENGINE_DIR" rev-parse HEAD)" = "$ENGINE_SHA"
+
+      - name: Install native build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build glslang-tools ccache
+
+      - name: Set up Java 21
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK and NDK
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses
+          set -o pipefail
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build pinned FFmpeg for Android ARM64
+        working-directory: engine/KytyPS5-Android
+        run: |
+          set -Eeuo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_NDK"
+          bash scripts/android/build-ffmpeg-android.sh "$PWD/_Build/ffmpeg-android"
+
+      - name: Configure and compile native engine
+        working-directory: engine/KytyPS5-Android
+        run: |
+          set -Eeuo pipefail
+          cmake -S . -B _Build/android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-31 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DKYTY_GUEST_CPU_FEX=ON \
+            -DKYTY_BUILD_LAUNCHER=OFF \
+            -DFFMPEG_PREBUILT_DIR="$PWD/_Build/ffmpeg-android/install" \
+            -DKYTY_BUILD_ORIGIN=Fork \
+            -DKYTY_BUILD_REPOSITORY="$GITHUB_REPOSITORY" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache --max-size=3G
+          ninja -C _Build/android kyty_emulator
+          test -s _Build/android/libmain.so
+          test -s _Build/android/3rdparty/SDL3/libSDL3.so
+
+      - name: Diagnose Kraken native build targets and outputs
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "=== Native output inventory ==="
+          find _Build/android -type f -name '*.so' -print | sort
+          echo "=== Kraken source and build references ==="
+          grep -RInE 'kyty_kraken|kraken_jni|add_library.*kraken' CMakeLists.txt Source android scripts --include='CMakeLists.txt' --include='*.cmake' --include='*.sh' --include='*.kts' 2>/dev/null | head -80 || true
+          echo "=== Kraken CMake/Ninja targets ==="
+          ninja -C _Build/android -t targets all | grep -i kraken | head -40 || true
+          echo "=== Required decoder availability ==="
+          for name in libkyty_kraken.so libkyty_kraken_jni.so; do
+            if ! find _Build/android -type f -name "$name" -print -quit | grep -q .; then
+              echo "::warning::Missing $name: pinned engine build does not currently provide this required library"
+            fi
+          done
+      - name: Set up .NET 10 for Kraken NativeAOT
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Kraken NativeAOT decoder and JNI bridge
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash android/kraken/build-android.sh "$PWD/_Build/android"
+          test -s _Build/android/libkyty_kraken.so
+          test -s _Build/android/libkyty_kraken_jni.so
+
+      - name: Stage and verify every required ARM64 native library
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ST="$RUNNER_TEMP/kyty-native"
+          HOOK_SRC="_Build/android/3rdparty/libadrenotools/src/hook"
+          mkdir -p "$ST/3rdparty/SDL3" "$ST/3rdparty/libadrenotools/src/hook"
+          STRIP="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          READELF="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          test -x "$STRIP"
+          test -x "$READELF"
+          "$STRIP" --strip-debug -o "$ST/libmain.so" _Build/android/libmain.so
+          cp _Build/android/3rdparty/SDL3/libSDL3.so "$ST/3rdparty/SDL3/"
+          for name in libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+            test -s "$HOOK_SRC/$name" || { echo "Missing native library: $name"; exit 1; }
+            cp "$HOOK_SRC/$name" "$ST/3rdparty/libadrenotools/src/hook/"
+          done
+          # Kraken decoder and JNI bridge are mandatory for this pinned engine.
+          # Refuse a partial native bundle before any signing or publishing step.
+          for name in libkyty_kraken.so libkyty_kraken_jni.so; do
+            test -s "_Build/android/$name" || { echo "Missing required Kraken build output: $name"; exit 1; }
+            cp "_Build/android/$name" "$ST/$name"
+          done
+          files=(
+            "$ST/libkyty_kraken.so"
+            "$ST/libkyty_kraken_jni.so"
+            "$ST/libmain.so"
+            "$ST/3rdparty/SDL3/libSDL3.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libhook_impl.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libmain_hook.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libfile_redirect_hook.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libgsl_alloc_hook.so"
+          )
+          for lib in "${files[@]}"; do
+            "$READELF" -h "$lib" | grep -Eq 'Machine:[[:space:]]+AArch64' || {
+              echo "Non-AArch64 native library: $lib"; exit 1;
+            }
+          done
+
+      - name: Report native gate success
+        run: echo "Full native ARM64 build and all eight required libraries passed. Signing and device upgrade are separate gates."

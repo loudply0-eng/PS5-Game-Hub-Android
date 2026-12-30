@@ -15,7 +15,7 @@ on:
       version:
         description: "Stable version for a signed production build."
         required: true
-        default: "1.0.7"
+        default: "1.0.9"
         type: string
       publish_release:
         description: "Publish a public GitHub Release (requires main and authorized release-tag policy)"
@@ -45,7 +45,7 @@ jobs:
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
       NDK_VERSION: 28.2.13676358
       ENGINE_DIR: engine/KytyPS5-Android
-      ENGINE_SHA: 42961386e6e7bf229f559d240ae68b6ae891423e
+      ENGINE_SHA: 718ec037868401a15d5108ebe52bf73c7b061b94
     steps:
       - name: Validate version, production signing secrets, and publication mode
         shell: bash
@@ -70,7 +70,7 @@ jobs:
             VERSION="1.0.7"
             PUBLISH_RELEASE=true
           else
-            VERSION="${RELEASE_VERSION_INPUT:-1.0.1}"
+            VERSION="${RELEASE_VERSION_INPUT:-1.0.9}"
             PUBLISH_RELEASE="${PUBLISH_RELEASE_INPUT:-false}"
           fi
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version must look like 1.2.3"; exit 1; }
@@ -165,6 +165,20 @@ jobs:
           test -s _Build/android/libmain.so
           test -s _Build/android/3rdparty/SDL3/libSDL3.so
 
+      - name: Set up .NET 10 for Kraken NativeAOT
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Kraken NativeAOT decoder and JNI bridge
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash android/kraken/build-android.sh "$PWD/_Build/android"
+          test -s _Build/android/libkyty_kraken.so
+          test -s _Build/android/libkyty_kraken_jni.so
+
       - name: Stage and verify every required ARM64 native library
         working-directory: engine/KytyPS5-Android
         shell: bash
@@ -183,7 +197,15 @@ jobs:
             test -s "$HOOK_SRC/$name" || { echo "Missing native library: $name"; exit 1; }
             cp "$HOOK_SRC/$name" "$ST/3rdparty/libadrenotools/src/hook/"
           done
+          # Kraken decoder and JNI bridge are mandatory for this pinned engine.
+          # Refuse a partial native bundle before any signing or publishing step.
+          for name in libkyty_kraken.so libkyty_kraken_jni.so; do
+            test -s "_Build/android/$name" || { echo "Missing required Kraken build output: $name"; exit 1; }
+            cp "_Build/android/$name" "$ST/$name"
+          done
           files=(
+            "$ST/libkyty_kraken.so"
+            "$ST/libkyty_kraken_jni.so"
             "$ST/libmain.so"
             "$ST/3rdparty/SDL3/libSDL3.so"
             "$ST/3rdparty/libadrenotools/src/hook/libhook_impl.so"
@@ -228,9 +250,17 @@ jobs:
           AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           READELF="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          "$AAPT" dump badging "$APK" | grep -F "package: name='com.ps5gamehub.android'"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -F "package: name='com.ps5gamehub.android'"
+          printf '%s\n' "$BADGING" | grep -F "versionName='$RELEASE_VERSION'"
+          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\\1/p" | head -n 1)"
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] && (( VERSION_CODE > 0 )) || {
+            echo "APK versionCode missing or invalid"; exit 1;
+          }
           "$AAPT" dump permissions "$APK" | grep -F "android.permission.REQUEST_INSTALL_PACKAGES"
-          for name in libmain.so libSDL3.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+          # The pinned PKG inspector requires both Kraken decoder libraries for compressed blocks.
+          # Fail closed rather than publishing a signed APK with silently missing capabilities.
+          for name in libmain.so libSDL3.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libkyty_kraken.so libkyty_kraken_jni.so; do
             unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/$name" || {
               echo "APK is missing required ARM64 library: $name"; exit 1;
             }
@@ -251,6 +281,36 @@ jobs:
           sha256sum "$APK" > "$APK.sha256"
           echo "Signed APK SHA-256:"
           cat "$APK.sha256"
+
+      - name: Verify upgrade compatibility against official v1.0.8 APK
+        working-directory: engine/KytyPS5-Android/android
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          BASELINE="$RUNNER_TEMP/official-v1.0.8.apk"
+          mkdir -p "$RUNNER_TEMP/official-baseline"
+          gh release download v1.0.8 --repo "$GITHUB_REPOSITORY" \
+            --pattern 'PS5-Game-Hub-1.0.8.apk' --dir "$RUNNER_TEMP/official-baseline"
+          cp "$RUNNER_TEMP/official-baseline/PS5-Game-Hub-1.0.8.apk" "$BASELINE"
+          echo '2b48e6264e43b70b59892cfc1d4393ccb38c231cc7c75a863d477d470a20f470  '"$BASELINE" | sha256sum --check
+          NEW="app/build/outputs/apk/release/app-release.apk"
+          baseline_badging="$("$AAPT" dump badging "$BASELINE")"
+          new_badging="$("$AAPT" dump badging "$NEW")"
+          baseline_package="$(sed -nE "s/^package: name='([^']+)'.*/\\1/p" <<< "$baseline_badging" | head -1)"
+          new_package="$(sed -nE "s/^package: name='([^']+)'.*/\\1/p" <<< "$new_badging" | head -1)"
+          baseline_code="$(sed -nE "s/^package:.*versionCode='([0-9]+)'.*/\\1/p" <<< "$baseline_badging" | head -1)"
+          new_code="$(sed -nE "s/^package:.*versionCode='([0-9]+)'.*/\\1/p" <<< "$new_badging" | head -1)"
+          [[ "$baseline_package" == 'com.ps5gamehub.android' && "$new_package" == "$baseline_package" ]]
+          [[ "$baseline_code" =~ ^[0-9]+$ && "$new_code" =~ ^[0-9]+$ ]]
+          (( new_code > baseline_code )) || { echo "Upgrade blocked: versionCode $new_code is not newer than $baseline_code"; exit 1; }
+          baseline_cert="$("$APKSIGNER" verify --print-certs "$BASELINE" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' | head -1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          new_cert="$("$APKSIGNER" verify --print-certs "$NEW" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' | head -1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ "$baseline_cert" =~ ^[0-9a-f]{64}$ && "$new_cert" == "$baseline_cert" ]] || { echo 'Upgrade blocked: signing certificate differs from official v1.0.8'; exit 1; }
+          echo "Verified in-place upgrade metadata: $baseline_package, versionCode $baseline_code -> $new_code, original certificate preserved."
 
       - name: Upload signed production APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
