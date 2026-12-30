@@ -1,0 +1,32 @@
+// INERT DRAFT. Pure policy only: no network, filesystem, credentials or release mutation.
+// Inputs must come from a separately reviewed, trusted adapter; user input is not evidence.
+const REPO = "loudply0-eng/PS5-Game-Hub-Android";
+const BASE = Object.freeze({tag:"v1.0.8",versionCode:100028,apkSha:"2b48e6264e43b70b59892cfc1d4393ccb38c231cc7c75a863d477d470a20f470",cert:"6a7f318716ecd858f3f449466c237a261f98122154b2214ce90b0ca0f1ddb791",pkg:"com.ps5gamehub.android"});
+const sha=(v,n=64)=>typeof v==="string"&&new RegExp("^[0-9a-f]{"+n+"}$").test(v);
+const pos=v=>Number.isSafeInteger(v)&&v>0;
+function qualify(e,o){
+  const need=(ok,label)=>{if(ok!==true)throw new Error(label)};
+  need(!!e&&!!o,"missing receipt");
+  need(e.repo===REPO&&sha(e.source,40)&&sha(e.reviewHead,40)&&pos(e.pr),"source receipt");
+  need(sha(e.engine,40)&&e.engine==="718ec037868401a15d5108ebe52bf73c7b061b94","engine pin");
+  need(pos(e.run)&&pos(e.job)&&pos(e.artifact)&&pos(e.zipSize)&&pos(e.apkSize)&&sha(e.zipSha)&&sha(e.apkSha),"artifact receipt");
+  need(e.versionName==="1.0.9"&&pos(e.versionCode)&&e.versionCode>BASE.versionCode&&e.cert===BASE.cert&&e.pkg===BASE.pkg,"version/identity receipt");
+  need(typeof e.artifactName==="string"&&/^ps5-game-hub-production-apk-[1-9][0-9]*$/.test(e.artifactName),"artifact name");
+  need(o.main?.sha===e.source&&o.main.protected===true&&o.main.strict===true&&o.main.noAdminBypass===true,"protected current main");
+  need(o.review?.pr===e.pr&&o.review.merged===true&&o.review.base==="main"&&o.review.repo===REPO&&o.review.mergeSha===e.source&&o.review.headSha===e.reviewHead&&o.review.completed===true&&o.review.noUnresolvedFindings===true&&o.review.conversationsResolved===true,"review/source binding");
+  for(const name of ["Build Android debug APK","Analyze Kotlin/Java"]){
+    const c=(o.checks||[]).filter(x=>x.name===name&&x.sha===e.source);
+    need(c.length===1&&c[0].status==="completed"&&c[0].conclusion==="success","required check "+name);
+  }
+  need(o.workflow?.tagPushDisabled===true&&o.workflow.signDispatchOnly===true&&o.workflow.signCanPublish===false,"workflow isolation");
+  need(o.run?.id===e.run&&o.run.repo===REPO&&o.run.path===".github/workflows/android-release.yml"&&o.run.event==="workflow_dispatch"&&o.run.branch==="main"&&o.run.sha===e.source&&o.run.attempt===1&&o.run.status==="completed"&&o.run.conclusion==="success","signed run binding");
+  need(o.job?.id===e.job&&o.job.run===e.run&&o.job.status==="completed"&&o.job.conclusion==="success","signed job binding");
+  need(o.artifact?.id===e.artifact&&o.artifact.run===e.run&&o.artifact.sha===e.source&&o.artifact.name===e.artifactName&&o.artifact.expired===false&&o.artifact.size===e.zipSize&&o.artifact.digest==="sha256:"+e.zipSha,"artifact API binding");
+  need(o.archive?.size===e.zipSize&&o.archive.sha===e.zipSha&&o.archive.safeEntries===true&&o.archive.crcOk===true&&o.archive.apkCount===1,"actual archive bytes");
+  need(o.apk?.size===e.apkSize&&o.apk.sha===e.apkSha&&o.apk.pkg===BASE.pkg&&o.apk.versionName===e.versionName&&o.apk.versionCode===e.versionCode&&o.apk.cert===BASE.cert&&o.apk.v2===true&&o.apk.signers===1&&o.apk.installerPermission===true&&o.apk.alignmentOk===true&&o.apk.nativeOk===true,"actual APK bytes");
+  need(o.baseline?.tag===BASE.tag&&o.baseline.apkSha===BASE.apkSha&&o.baseline.cert===BASE.cert&&o.baseline.pkg===BASE.pkg&&o.baseline.versionCode===BASE.versionCode&&o.baseline.v2===true&&o.baseline.stable===true&&o.latest?.tag===BASE.tag&&o.latest.apkSha===BASE.apkSha&&o.latest.stable===true,"baseline/latest race");
+  need(o.rules?.immutableUpdateDeleteNoBypass===true&&o.rules.createOnlyAuthorized===true,"tag rule separation");
+  need(o.tag?.ref==="refs/tags/v"+e.versionName&&o.tag.type==="commit"&&o.tag.sha===e.source,"immutable tag binding");
+  need(o.targetReleaseExists===false,"existing target release");
+  return Object.freeze({qualified:true,source:e.source,tag:"v"+e.versionName,apkSha:e.apkSha,run:e.run,artifact:e.artifact});
+}
