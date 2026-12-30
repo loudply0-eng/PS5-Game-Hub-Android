@@ -1,0 +1,307 @@
+# INERT .draft ONLY. Job disabled; no tag/push trigger and no publisher.
+# Requires reviewed integrated adapter and owner authorization before activation.
+name: PS5 Android protected-main sign-only DRAFT
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      review_pr:
+        required: true
+        type: string
+      review_head_sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: ps5-android-original-signing
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # DISABLED: intended gate also requires trusted review/rules adapter and approval.
+    if: ${{ false }}
+    name: Build signed KytyPS5 Game Hub production APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    environment:
+      name: android-production
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      NDK_VERSION: 28.2.13676358
+      ENGINE_DIR: engine/KytyPS5-Android
+      ENGINE_SHA: 718ec037868401a15d5108ebe52bf73c7b061b94
+      RELEASE_VERSION: "1.0.9"
+    steps:
+      - name: Checkout protected main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - name: Preliminary source proof before secret-bearing steps
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          REVIEW_PR: ${{ inputs.review_pr }}
+          REVIEW_HEAD: ${{ inputs.review_head_sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          set -Eeuo pipefail
+          test "$GITHUB_REPOSITORY" = loudply0-eng/PS5-Game-Hub-Android
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUN_ATTEMPT" = 1
+          test "$REF_PROTECTED" = true
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEW_HEAD" =~ ^[0-9a-f]{40}$ && "$REVIEW_PR" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags origin main
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          test "$SOURCE_SHA" = "$(git rev-parse HEAD)"
+          test "$SOURCE_SHA" = "$(git rev-parse origin/main)"
+          E="$RUNNER_TEMP/sign-source-proof"; mkdir -m700 "$E"
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" > "$E/main.json"
+          jq -e --arg h "$SOURCE_SHA" '.protected==true and .commit.sha==$h and (.protection.required_status_checks.contexts|index("Build Android debug APK"))!=null and (.protection.required_status_checks.contexts|index("Analyze Kotlin/Java"))!=null' "$E/main.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$REVIEW_PR" > "$E/pr.json"
+          jq -e --arg h "$SOURCE_SHA" --arg p "$REVIEW_HEAD" --arg r "$GITHUB_REPOSITORY" '.merged==true and .merge_commit_sha==$h and .head.sha==$p and .base.ref=="main" and .base.repo.full_name==$r and .head.repo.full_name==$r' "$E/pr.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE_SHA/check-runs?per_page=100" > "$E/checks.json"
+          for n in 'Build Android debug APK' 'Analyze Kotlin/Java'; do
+            jq -e --arg n "$n" --arg h "$SOURCE_SHA" '[.check_runs[]|select(.name==$n and .head_sha==$h)]|length==1 and .[0].status=="completed" and .[0].conclusion=="success"' "$E/checks.json" >/dev/null
+          done
+          # Fail closed until the independently reviewed API/rules/CI adapter is integrated.
+          echo 'DRAFT: trust adapter and code review evidence pending'; exit 1
+
+      - name: Check out pinned maintained KytyPS5 source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          rm -rf "$ENGINE_DIR"
+          git clone --no-checkout https://github.com/loudply0-eng/KytyPS5-Android.git "$ENGINE_DIR"
+          git -C "$ENGINE_DIR" checkout --detach "$ENGINE_SHA"
+          git -C "$ENGINE_DIR" submodule update --init --recursive
+          test "$(git -C "$ENGINE_DIR" rev-parse HEAD)" = "$ENGINE_SHA"
+
+      - name: Install native build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build glslang-tools ccache
+
+      - name: Set up Java 21
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK and NDK
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses
+          set -o pipefail
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build pinned FFmpeg for Android ARM64
+        working-directory: engine/KytyPS5-Android
+        run: |
+          set -Eeuo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_NDK"
+          bash scripts/android/build-ffmpeg-android.sh "$PWD/_Build/ffmpeg-android"
+
+      - name: Configure and compile native engine
+        working-directory: engine/KytyPS5-Android
+        run: |
+          set -Eeuo pipefail
+          cmake -S . -B _Build/android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-31 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DKYTY_GUEST_CPU_FEX=ON \
+            -DKYTY_BUILD_LAUNCHER=OFF \
+            -DFFMPEG_PREBUILT_DIR="$PWD/_Build/ffmpeg-android/install" \
+            -DKYTY_BUILD_ORIGIN=Fork \
+            -DKYTY_BUILD_REPOSITORY="$GITHUB_REPOSITORY" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache --max-size=3G
+          ninja -C _Build/android kyty_emulator
+          test -s _Build/android/libmain.so
+          test -s _Build/android/3rdparty/SDL3/libSDL3.so
+
+      - name: Set up .NET 10 for Kraken NativeAOT
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Kraken NativeAOT decoder and JNI bridge
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash android/kraken/build-android.sh "$PWD/_Build/android"
+          test -s _Build/android/libkyty_kraken.so
+          test -s _Build/android/libkyty_kraken_jni.so
+
+      - name: Stage and verify every required ARM64 native library
+        working-directory: engine/KytyPS5-Android
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ST="$RUNNER_TEMP/kyty-native"
+          HOOK_SRC="_Build/android/3rdparty/libadrenotools/src/hook"
+          mkdir -p "$ST/3rdparty/SDL3" "$ST/3rdparty/libadrenotools/src/hook"
+          STRIP="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          READELF="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          test -x "$STRIP"
+          test -x "$READELF"
+          "$STRIP" --strip-debug -o "$ST/libmain.so" _Build/android/libmain.so
+          cp _Build/android/3rdparty/SDL3/libSDL3.so "$ST/3rdparty/SDL3/"
+          for name in libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+            test -s "$HOOK_SRC/$name" || { echo "Missing native library: $name"; exit 1; }
+            cp "$HOOK_SRC/$name" "$ST/3rdparty/libadrenotools/src/hook/"
+          done
+          # Kraken decoder and JNI bridge are mandatory for this pinned engine.
+          # Refuse a partial native bundle before any signing or publishing step.
+          for name in libkyty_kraken.so libkyty_kraken_jni.so; do
+            test -s "_Build/android/$name" || { echo "Missing required Kraken build output: $name"; exit 1; }
+            cp "_Build/android/$name" "$ST/$name"
+          done
+          files=(
+            "$ST/libkyty_kraken.so"
+            "$ST/libkyty_kraken_jni.so"
+            "$ST/libmain.so"
+            "$ST/3rdparty/SDL3/libSDL3.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libhook_impl.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libmain_hook.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libfile_redirect_hook.so"
+            "$ST/3rdparty/libadrenotools/src/hook/libgsl_alloc_hook.so"
+          )
+          for lib in "${files[@]}"; do
+            "$READELF" -h "$lib" | grep -Eq 'Machine:[[:space:]]+AArch64' || {
+              echo "Non-AArch64 native library: $lib"; exit 1;
+            }
+          done
+
+      - name: Prepare production signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-release-keystore.jks"
+          test -s "$RUNNER_TEMP/android-release-keystore.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/android-release-keystore.jks" >> "$GITHUB_ENV"
+
+      - name: Test updater and build signed production APK
+        working-directory: engine/KytyPS5-Android/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleRelease \
+            -PkytyNativeDir="$RUNNER_TEMP/kyty-native" \
+            -PappVersion="$RELEASE_VERSION" \
+            -PappVersionCode="$((100000 + GITHUB_RUN_NUMBER))"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          READELF="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -F "package: name='com.ps5gamehub.android'"
+          printf '%s\n' "$BADGING" | grep -F "versionName='$RELEASE_VERSION'"
+          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\\1/p" | head -n 1)"
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] && (( VERSION_CODE > 0 )) || {
+            echo "APK versionCode missing or invalid"; exit 1;
+          }
+          "$AAPT" dump permissions "$APK" | grep -F "android.permission.REQUEST_INSTALL_PACKAGES"
+          # The pinned PKG inspector requires both Kraken decoder libraries for compressed blocks.
+          # Fail closed rather than publishing a signed APK with silently missing capabilities.
+          for name in libmain.so libSDL3.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libkyty_kraken.so libkyty_kraken_jni.so; do
+            unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/$name" || {
+              echo "APK is missing required ARM64 library: $name"; exit 1;
+            }
+            unzip -p "$APK" "lib/arm64-v8a/$name" > "$RUNNER_TEMP/$name"
+            "$READELF" -h "$RUNNER_TEMP/$name" | grep -Eq 'Machine:[[:space:]]+AArch64' || {
+              echo "APK contains a non-AArch64 library: $name"; exit 1;
+            }
+          done
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/release-certificate.txt"
+          ACTUAL="$(sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' "$RUNNER_TEMP/release-certificate.txt" | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED="${ANDROID_SIGNING_CERT_SHA256//:/}"
+          EXPECTED="${EXPECTED,,}"
+          test "$EXPECTED" = '6a7f318716ecd858f3f449466c237a261f98122154b2214ce90b0ca0f1ddb791'
+          grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/release-certificate.txt"
+          grep -Fx 'Number of signers: 1' "$RUNNER_TEMP/release-certificate.txt"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$APK"
+          test -n "$ACTUAL"
+          test "$ACTUAL" = "$EXPECTED" || {
+            echo "Production signing certificate mismatch; refusing to publish or upload APK."
+            exit 1
+          }
+          sha256sum "$APK" > "$APK.sha256"
+          echo "Signed APK SHA-256:"
+          cat "$APK.sha256"
+
+      - name: Verify upgrade compatibility against official v1.0.8 APK
+        working-directory: engine/KytyPS5-Android/android
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          BASELINE="$RUNNER_TEMP/official-v1.0.8.apk"
+          mkdir -p "$RUNNER_TEMP/official-baseline"
+          gh release download v1.0.8 --repo "$GITHUB_REPOSITORY" \
+            --pattern 'PS5-Game-Hub-1.0.8.apk' --dir "$RUNNER_TEMP/official-baseline"
+          cp "$RUNNER_TEMP/official-baseline/PS5-Game-Hub-1.0.8.apk" "$BASELINE"
+          echo '2b48e6264e43b70b59892cfc1d4393ccb38c231cc7c75a863d477d470a20f470  '"$BASELINE" | sha256sum --check
+          NEW="app/build/outputs/apk/release/app-release.apk"
+          baseline_badging="$("$AAPT" dump badging "$BASELINE")"
+          new_badging="$("$AAPT" dump badging "$NEW")"
+          baseline_package="$(sed -nE "s/^package: name='([^']+)'.*/\\1/p" <<< "$baseline_badging" | head -1)"
+          new_package="$(sed -nE "s/^package: name='([^']+)'.*/\\1/p" <<< "$new_badging" | head -1)"
+          baseline_code="$(sed -nE "s/^package:.*versionCode='([0-9]+)'.*/\\1/p" <<< "$baseline_badging" | head -1)"
+          new_code="$(sed -nE "s/^package:.*versionCode='([0-9]+)'.*/\\1/p" <<< "$new_badging" | head -1)"
+          [[ "$baseline_package" == 'com.ps5gamehub.android' && "$new_package" == "$baseline_package" ]]
+          [[ "$baseline_code" =~ ^[0-9]+$ && "$new_code" =~ ^[0-9]+$ ]]
+          (( new_code > baseline_code )) || { echo "Upgrade blocked: versionCode $new_code is not newer than $baseline_code"; exit 1; }
+          baseline_cert="$("$APKSIGNER" verify --print-certs "$BASELINE" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' | head -1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          new_cert="$("$APKSIGNER" verify --print-certs "$NEW" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' | head -1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ "$baseline_cert" =~ ^[0-9a-f]{64}$ && "$new_cert" == "$baseline_cert" ]] || { echo 'Upgrade blocked: signing certificate differs from official v1.0.8'; exit 1; }
+          echo "Verified in-place upgrade metadata: $baseline_package, versionCode $baseline_code -> $new_code, original certificate preserved."
+
+      - name: Upload signed production APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ps5-game-hub-production-apk-${{ github.run_number }}
+          path: |
+            engine/KytyPS5-Android/android/app/build/outputs/apk/release/app-release.apk
+            engine/KytyPS5-Android/android/app/build/outputs/apk/release/app-release.apk.sha256
+            ${{ runner.temp }}/release-certificate.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove signing keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/android-release-keystore.jks"
