@@ -1,0 +1,246 @@
+# INERT REVIEW DRAFT V2 ONLY. Not registered, not executed.
+# Proposed new path .github/workflows/qa-exact-artifact-v109.yml
+# Base main 5cca514aa021f26c3e50c1e4f88ccb8dc4a9e070; exact strict parser blob 5fe0fc47471af8b635bbd85736ff2af51b285504.
+# No app launch, rebuild, signing, production environment, release, tag, asset upload, or artifact upload.
+# Owner must personally select manual confirm_qa after independent review and normal PR/main merge.
+# No QA environment exists yet; owner actor guard is not a GitHub reviewer/environment gate.
+name: PS5 Android exact existing 1.0.9 artifact QA (read-only)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_qa:
+        description: "Verify pinned already-signed artifact only, without publication"
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ps5-android-exact-existing-v109-artifact-qa
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: ${{ github.repository_id == '1468399167' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '277810005' && github.triggering_actor == 'loudply0-eng' && github.run_attempt == 1 && inputs.confirm_qa == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Prepare public verification tools (before artifact retrieval)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          LAB="$RUNNER_TEMP/ps5-artifact-only-v109-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$LAB"
+          printf '%s:%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >"$LAB/.created-by-this-run"
+          chmod 600 "$LAB/.created-by-this-run"
+          mkdir -m 700 "$LAB/home"
+          TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          if ! test -x "$TOOLS/apksigner" || ! test -x "$TOOLS/aapt"; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            test -x "$SDKMANAGER"
+            "$SDKMANAGER" "build-tools;36.0.0" >/dev/null
+          fi
+          test -x "$TOOLS/apksigner"
+          test -x "$TOOLS/aapt"
+          command -v gh >/dev/null
+          command -v jq >/dev/null
+          command -v python3 >/dev/null
+          echo 'PASS: public static verification tools available'
+      - name: Fetch and validate exact public provenance metadata, then fetch pinned bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          R=loudply0-eng/PS5-Game-Hub-Android
+          LAB="$RUNNER_TEMP/ps5-artifact-only-v109-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test "$GITHUB_REPOSITORY" = "$R"
+          BASE=5cca514aa021f26c3e50c1e4f88ccb8dc4a9e070
+          SOURCE=9198f4f725212213c1518a0df10e35f175ce46b0
+          RUN=52713465703
+          JOB=163141164594
+          ART=18227111242
+          ASSET=926047399
+          gh api "repos/$R/git/ref/heads/main" >"$LAB/main.json"
+          jq -e --arg rev "$GITHUB_SHA" '.object.sha == $rev' "$LAB/main.json" >/dev/null
+          gh api "repos/$R/compare/$BASE...$GITHUB_SHA" >"$LAB/qa-compare.json"
+          jq -e --arg base "$BASE" '.status=="ahead" and .merge_base_commit.sha==$base and .behind_by==0 and ([.files[].filename]|sort)==[".github/workflows/qa-exact-artifact-v109.yml"]' "$LAB/qa-compare.json" >/dev/null
+          gh api "repos/$R/compare/$SOURCE...$GITHUB_SHA" >"$LAB/source-compare.json"
+          jq -e --arg source "$SOURCE" '.status=="ahead" and .merge_base_commit.sha==$source and .behind_by==0 and ([.files[].filename]|sort)==[".github/workflows/android-release.yml",".github/workflows/qa-exact-artifact-v109.yml"]' "$LAB/source-compare.json" >/dev/null
+          gh api "repos/$R/contents/.github/workflows/android-release.yml?ref=$GITHUB_SHA" >"$LAB/release-workflow.json"
+          jq -e '.sha=="5fe0fc47471af8b635bbd85736ff2af51b285504"' "$LAB/release-workflow.json" >/dev/null
+          gh api "repos/$R/actions/runs/$RUN" >"$LAB/run.json"
+          jq -e --arg source "$SOURCE" '.id==52713465703 and .repository.id==1468399167 and .head_repository.id==1468399167 and .head_sha==$source and .head_branch=="integration/official-v1.0.9-engine-2026-12-26" and .event=="workflow_dispatch" and .run_attempt==1 and .run_number==32 and .status=="completed" and .conclusion=="success" and .workflow_id==429286327 and .path==".github/workflows/android-release.yml"' "$LAB/run.json" >/dev/null
+          gh api "repos/$R/actions/jobs/$JOB" >"$LAB/job.json"
+          jq -e '.id==163141164594 and .run_id==52713465703 and .status=="completed" and .conclusion=="success" and .name=="Build signed KytyPS5 Game Hub production APK" and ([.steps[]|select(.name=="Upload signed production APK artifact" and .conclusion=="success")]|length)==1 and ([.steps[]|select(.name=="Publish official GitHub Release" and .conclusion=="skipped")]|length)==1' "$LAB/job.json" >/dev/null
+          gh api "repos/$R/actions/artifacts/$ART" >"$LAB/artifact.json"
+          jq -e --arg source "$SOURCE" '.id==18227111242 and .name=="ps5-game-hub-production-apk-32" and .size_in_bytes==15555480 and .expired==false and .digest=="sha256:75ec78c4002d3c3e418b47b67f1269ca0858729e9203c83001931ceb173fda06" and .workflow_run.id==52713465703 and .workflow_run.repository_id==1468399167 and .workflow_run.head_repository_id==1468399167 and .workflow_run.head_sha==$source and .workflow_run.head_branch=="integration/official-v1.0.9-engine-2026-12-26"' "$LAB/artifact.json" >/dev/null
+          gh api "repos/$R/releases/latest" >"$LAB/stable.json"
+          jq -e '.tag_name=="v1.0.8" and .draft==false and .prerelease==false and .target_commitish=="df609118df3b7ec85ef7dac259aa51f2d147600c" and ([.assets[]|select(.id==926047399 and .name=="PS5-Game-Hub-1.0.8.apk" and .size==18855971 and .digest=="sha256:2b48e6264e43b70b59892cfc1d4393ccb38c231cc7c75a863d477d470a20f470")]|length)==1' "$LAB/stable.json" >/dev/null
+          echo 'PASS: exact main ancestry, signer workflow, completed run, artifact and original stable asset metadata'
+          gh api -H 'Accept: application/octet-stream' "repos/$R/releases/assets/$ASSET" >"$LAB/baseline.apk"
+          gh api "repos/$R/actions/artifacts/$ART/zip" >"$LAB/candidate.zip"
+          test "$(stat -c %s "$LAB/baseline.apk")" = 18855971
+          test "$(stat -c %s "$LAB/candidate.zip")" = 15555480
+          echo 'PASS: pinned bytes retrieved (not executed)'
+      - name: Verify pinned bytes offline without credentials or app execution
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          LAB="$RUNNER_TEMP/ps5-artifact-only-v109-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          cat >"$LAB/verify.py" <<'PY'
+          import hashlib, os, pathlib, re, resource, stat, struct, subprocess, sys, tempfile, zipfile
+          lab=pathlib.Path(sys.argv[1])
+          tools=pathlib.Path(sys.argv[2])
+          B="2b48e6264e43b70b59892cfc1d4393ccb38c231cc7c75a863d477d470a20f470"
+          A="359ba1ad3313f91f974903c5ee6ffd9d3fe6693bac33c17154d7473ed78a152e"
+          Z="75ec78c4002d3c3e418b47b67f1269ca0858729e9203c83001931ceb173fda06"
+          def need(ok, category):
+              if not ok:
+                  raise ValueError(category)
+          def sha(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f,"sha256").hexdigest()
+          def unpack():
+              need(sha(lab/"baseline.apk")==B,"baseline")
+              need(sha(lab/"candidate.zip")==Z,"archive")
+              with zipfile.ZipFile(lab/"candidate.zip") as z:
+                  infos=z.infolist()
+                  names=[i.filename for i in infos]
+                  # Actual artifact upload LCA is /home/runner/work; these three exact
+                  # paths were independently established from the signed-run log.
+                  apk_name="PS5-Game-Hub-Android/PS5-Game-Hub-Android/engine/KytyPS5-Android/android/app/build/outputs/apk/release/app-release.apk"
+                  side_name=apk_name+".sha256"
+                  report_name="_temp/release-certificate.txt"
+                  need(sorted(names)==sorted([apk_name,side_name,report_name]),"archive layout")
+                  for i in infos:
+                      mode=(i.external_attr>>16)&0xffff
+                      need(not i.is_dir() and not stat.S_ISLNK(mode) and not (i.flag_bits&1),"archive type")
+                  need(0<z.getinfo(apk_name).file_size<=64*1024*1024,"APK bound")
+                  need(0<z.getinfo(side_name).file_size<=256,"sidecar bound")
+                  need(0<z.getinfo(report_name).file_size<=64*1024,"certificate report bound")
+                  side=z.read(side_name).decode("ascii")
+                  # Parse the historical report in memory only; never extract or print it.
+                  report=z.read(report_name).decode("utf-8")
+                  need(report.splitlines().count("Verified using v2 scheme (APK Signature Scheme v2): true")==1,"historical v2 report")
+                  reported_signer=strict(report)
+                  need(side.strip()==A+"  app/build/outputs/apk/release/app-release.apk","sidecar")
+                  # No general archive extraction; fixed known output path only.
+                  with z.open(apk_name) as f, (lab/"candidate.apk").open("xb") as out:
+                      while chunk:=f.read(65536):
+                          out.write(chunk)
+              need(sha(lab/"candidate.apk")==A,"candidate hash")
+              return reported_signer
+          def capture(exe, *args):
+              limit=2*1024*1024
+              def output_limit():
+                  resource.setrlimit(resource.RLIMIT_FSIZE,(limit,limit))
+              # File-backed stdout/stderr with a child-side hard cap: no unbounded
+              # PIPE buffering and no tool output leaves this lab.
+              with tempfile.TemporaryFile(dir=lab) as out, tempfile.TemporaryFile(dir=lab) as err:
+                  subprocess.run([str(tools/exe),*map(str,args)],stdout=out,stderr=err,timeout=45,check=True,preexec_fn=output_limit)
+                  need(os.fstat(out.fileno()).st_size<limit and os.fstat(err.fileno()).st_size<limit,"tool output bound")
+                  out.seek(0)
+                  return out.read(limit+1).decode("utf-8")
+          import re
+          import sys
+          from pathlib import Path
+          
+          def strict(text):
+              lines = text.splitlines()
+              signers = [line for line in lines if re.match(r"^\s*signer\s*#", line, re.IGNORECASE)]
+              if not signers or any(re.fullmatch(r"Signer #1 .+", line) is None for line in signers):
+                  raise ValueError("noncanonical or additional signer")
+              counts = [line for line in lines if re.match(r"^\s*number\s+of\s+signers\b", line, re.IGNORECASE)]
+              if counts and counts != ["Number of signers: 1"]:
+                  raise ValueError("noncanonical or non-single signer count")
+              # Permit only canonical DN and legacy digest records; any other signer
+              # certificate record or digest-like certificate line must be the unique
+              # SHA-256 digest. Missing labels or malformed SHA-256 variants cannot hide
+              # alongside an otherwise valid digest.
+              legacy = r"Signer #1 certificate (?:SHA-1 digest: [0-9a-fA-F]{40}|MD5 digest: [0-9a-fA-F]{32})"
+              digests = [
+                  line for line in lines
+                  if (
+                      re.match(r"^\s*signer\s*#\s*[0-9]+\s+certificate\b", line, re.IGNORECASE)
+                      or re.search(r"certificate.*(?:digest|sha[\s_:-]*256)", line, re.IGNORECASE)
+                  )
+                  and not re.fullmatch(r"Signer #1 certificate DN: .+", line)
+                  and not re.fullmatch(legacy, line)
+              ]
+              if len(digests) != 1:
+                  raise ValueError("expected exactly one canonical certificate SHA-256 digest")
+              match = re.fullmatch(r"Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})", digests[0])
+              if match is None:
+                  raise ValueError("invalid certificate digest")
+              return match[1].replace(":", "").lower()
+          
+          def identity(apk, code, version, require_sdk=False):
+              text=capture("aapt","dump","badging",apk)
+              rows=[x for x in text.splitlines() if x.startswith("package: ")]
+              need(len(rows)==1,"unique package")
+              need(re.match(r"^package: name='com\.ps5gamehub\.android' versionCode='"+code+r"' versionName='"+re.escape(version)+r"'(?: |$)",rows[0]) is not None,"package version")
+              if require_sdk:
+                  need(text.splitlines().count("sdkVersion:'31'")==1,"min sdk")
+                  need(text.splitlines().count("targetSdkVersion:'35'")==1,"target sdk")
+              report=capture("apksigner","verify","--verbose","--print-certs",apk)
+              need(report.splitlines().count("Verified using v2 scheme (APK Signature Scheme v2): true")==1,"v2")
+              return strict(report)
+          def native(apk):
+              required=("libmain.so","libSDL3.so","libhook_impl.so","libmain_hook.so","libfile_redirect_hook.so","libgsl_alloc_hook.so","libkyty_kraken.so","libkyty_kraken_jni.so")
+              with zipfile.ZipFile(apk) as z:
+                  names=z.namelist()
+                  need(len(names)==len(set(names)),"unique APK entries")
+                  for name in required:
+                      path="lib/arm64-v8a/"+name
+                      need(path in names,"required native library")
+                      i=z.getinfo(path)
+                      need(64<=i.file_size<=128*1024*1024,"native library size")
+                      with z.open(i) as f:
+                          h=f.read(20)
+                      need(len(h)==20 and h[:6]==b"\x7fELF\x02\x01" and struct.unpack("<HH",h[16:20])==(3,183),"ARM64 ELF shared object")
+          try:
+              reported_signer=unpack()
+              baseline=identity(lab/"baseline.apk","100028","1.0.8")
+              candidate=identity(lab/"candidate.apk","100032","1.0.9",True)
+              # Actual independent apksigner results control; historical report alone
+              # is never sufficient. All three full unique signer identities must agree.
+              need(baseline==candidate==reported_signer,"original signer identity")
+              native(lab/"candidate.apk")
+              print("PASS: pinned archive/APK/sidecar hashes, historical report and independent unique original signer agree, V2 signature, package/version/SDK, eight ARM64 libraries")
+              (lab/"receipt").write_text("PS5_V109_EXACT_ARTIFACT_QUALIFIED_NO_BUILD_NO_SIGN_NO_INSTALL_NO_RELEASE\n")
+          except Exception:
+              # Keep every parser/tool diagnostic private; no raw logs, paths or certificate values.
+              sys.exit("FAIL: exact static artifact qualification")
+          PY
+          cat >"$LAB/ns.sh" <<'NS'
+          set -Eeuo pipefail
+          ip link set dev lo up
+          test "$(ip -o link show | wc -l)" -eq 1
+          test -z "$(ip -4 route show default)"
+          test -z "$(ip -6 route show default)"
+          uid="$1"; gid="$2"; lab="$3"; tools="$4"; java="$5"; path="$6"
+          setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs \
+            env -i HOME="$lab/home" PATH="$path" JAVA_HOME="$java" \
+            python3 "$lab/verify.py" "$lab" "$tools"
+          NS
+          chmod 600 "$LAB/verify.py" "$LAB/ns.sh"
+          sudo -n unshare --net -- bash "$LAB/ns.sh" "$(id -u)" "$(id -g)" "$LAB" "$TOOLS" "$JAVA_HOME" "$PATH" </dev/null
+          grep -Fxq PS5_V109_EXACT_ARTIFACT_QUALIFIED_NO_BUILD_NO_SIGN_NO_INSTALL_NO_RELEASE "$LAB/receipt"
+          echo 'PASS: exact existing PS5 Android 1.0.9 candidate requalified; no publication or installation'
+      - name: Remove all retrieved bytes and transient QA files
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          LAB="$RUNNER_TEMP/ps5-artifact-only-v109-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          marker="$LAB/.created-by-this-run"
+          if test -d "$LAB" && ! test -L "$LAB" && test -f "$marker" && ! test -L "$marker" &&
+             grep -Fxq "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" "$marker"; then
+            rm -rf -- "$LAB"
+          fi
+# Production tag rule 27971322 remains untouched. Current android-release.yml signs on v1.0.9 tag;
+# no tag creation is permitted until a separately reviewed exact-artifact publication route prevents
+# that rebuild and the owner authorizes publication. This QA receipt does not authorize release.
